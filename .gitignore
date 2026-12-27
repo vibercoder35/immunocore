@@ -1,0 +1,25 @@
+# Dependencies & build output
+node_modules/
+dist/
+*.local
+
+# Logs & OS junk
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Editor folders
+.vscode/
+.idea/
+
+# Internal orchestration & local scaffolding
+.agents/
+PROJECT.md
+TEST_INFRA.md
+TEST_READY.md
+tests/e2e/

@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="50%" r="70%">
+      <stop offset="0%" stop-color="#0f2536"/>
+      <stop offset="100%" stop-color="#07111a"/>
+    </radialGradient>
+    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#38e8d6" stop-opacity="0.45"/>
+      <stop offset="65%" stop-color="#38e8d6" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#38e8d6" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="nuc" cx="42%" cy="38%" r="58%">
+      <stop offset="0%" stop-color="#b8fff6"/>
+      <stop offset="45%" stop-color="#38e8d6"/>
+      <stop offset="100%" stop-color="#0f5f66"/>
+    </radialGradient>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="url(#bg)"/>
+  <circle cx="64" cy="64" r="54" fill="url(#glow)"/>
+  <circle cx="64" cy="64" r="46" stroke="#38e8d6" stroke-opacity="0.28" stroke-width="2" stroke-dasharray="6 5"/>
+  <path d="M64 26C78 25 89 34 95 45C101 56 102 71 95 83C88 94 76 101 63 102C49 102 36 95 31 82C26 70 26 55 34 43C41 32 51 27 64 26Z" fill="#0d2c3b" stroke="#5ef2e2" stroke-width="3.2"/>
+  <circle cx="48" cy="52" r="5" fill="#7df9e8" fill-opacity="0.45"/>
+  <circle cx="81" cy="75" r="6" fill="#7df9e8" fill-opacity="0.35"/>
+  <circle cx="77" cy="46" r="3.5" fill="#f5c249" fill-opacity="0.7"/>
+  <circle cx="46" cy="79" r="3.2" fill="#5ee6a8" fill-opacity="0.65"/>
+  <circle cx="64" cy="64" r="18" fill="url(#nuc)"/>
+  <circle cx="58" cy="58" r="5" fill="#ffffff" fill-opacity="0.55"/>
+  <path d="M64 46L64 31M64 31L57 25M64 31L71 25" stroke="#9efdf2" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="96" cy="34" r="4" fill="#b8e986" fill-opacity="0.8"/>
+  <circle cx="29" cy="86" r="3.5" fill="#ff785a" fill-opacity="0.8"/>
+</svg>

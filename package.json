@@ -1,0 +1,26 @@
+{
+  "name": "immunocore",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "ImmunoCore — Offline-capable dark-field microscopy idle tower defense PWA",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "typecheck:test": "tsc -p tsconfig.test.json --noEmit",
+    "test": "vitest run --exclude 'tests/build/**' --exclude 'tests/e2e/**'",
+    "test:watch": "vitest --exclude 'tests/build/**' --exclude 'tests/e2e/**'",
+    "test:build": "vitest run tests/build",
+    "test:all": "npm run typecheck && npm run typecheck:test && npm test && npm run build && npm run test:build"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "happy-dom": "^21.0.4",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "vite-plugin-pwa": "^2.0.0",
+    "vitest": "^5.1.2"
+  }
+}
