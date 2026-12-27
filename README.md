@@ -180,6 +180,3 @@ npm run test:build
 # Run the complete CI pipeline (typecheck + tests + build + SW checks)
 npm run test:all
 ```
-
-### Testing Tip: Hidden Mutagen Bay Dev Unlock
-To preview the late-game **Mutagen Bay** immediately without grinding to Strain 2 Wave 50 / Strain 1 Wave 100, open the app with `?dev=1` in the URL **or** tap the schema badge at the bottom of **Settings** (`ImmunoCore v1.0 · Save Schema v3 · Offline PWA`) **5 times within 2.5 seconds** to reveal the `Dev: Unlock Mutagen Bay + 100 🧪` button.
