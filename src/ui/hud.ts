@@ -8,6 +8,7 @@ export interface HudCallbacks {
   onPause: () => void;
   onSettings: () => void;
   onCycleTargeting?: () => void;
+  onOpenTargetMatrix?: () => void;
   onOpenDraft?: () => void;
   onOpenDimmer?: () => void;
   onResponseClick?: (id: ResponseId) => void;
@@ -30,6 +31,7 @@ export class HudView {
   private readonly speedBtn: HTMLButtonElement;
   private readonly draftBtn: HTMLButtonElement;
   private readonly draftCountEl: HTMLElement;
+  private readonly dpsPillEl: HTMLElement;
   private readonly bossBarWrap: HTMLElement;
   private readonly bossPhaseTagEl: HTMLElement;
   private readonly bossHpText: HTMLElement;
@@ -37,8 +39,10 @@ export class HudView {
   private readonly dimmerBtn: HTMLButtonElement;
   private readonly targetingBtn: HTMLButtonElement;
   private readonly targetingLabel: HTMLElement;
+  private readonly matrixBtn: HTMLButtonElement;
   private readonly responseDock: HTMLElement;
   private readonly onResponseClick?: (id: ResponseId) => void;
+  private showDpsRatio = true;
   private readonly responseChips = new Map<
     ResponseId,
     { root: HTMLButtonElement; fg: SVGCircleElement; label: HTMLElement; pip: HTMLElement }
@@ -94,6 +98,7 @@ export class HudView {
           <span>🧬 Draft Ready</span>
           <span class="hud-draft-count tabular" id="hud-draft-count">1</span>
         </button>
+        <span class="hud-dps-pill tabular" id="hud-dps-pill" title="Estimated DPS to current Wave HP ratio">DPS/HP 1.0×</span>
       </div>
 
       <div class="boss-bar-wrap hidden" id="hud-boss-bar">
@@ -119,6 +124,7 @@ export class HudView {
     this.speedBtn = this.el.querySelector('#hud-speed-btn')!;
     this.draftBtn = this.el.querySelector('#hud-draft-btn')!;
     this.draftCountEl = this.el.querySelector('#hud-draft-count')!;
+    this.dpsPillEl = this.el.querySelector('#hud-dps-pill')!;
     this.bossBarWrap = this.el.querySelector('#hud-boss-bar')!;
     this.bossPhaseTagEl = this.el.querySelector('#hud-boss-phase-tag')!;
     this.bossHpText = this.el.querySelector('#hud-boss-hp')!;
@@ -147,8 +153,21 @@ export class HudView {
     this.targetingLabel = this.targetingBtn.querySelector('#hud-target-label')!;
     this.targetingBtn.addEventListener('click', () => callbacks.onCycleTargeting?.());
 
+    this.matrixBtn = document.createElement('button');
+    this.matrixBtn.type = 'button';
+    this.matrixBtn.className = 'targeting-btn matrix-btn hidden';
+    this.matrixBtn.id = 'hud-matrix-btn';
+    this.matrixBtn.setAttribute('aria-label', 'Open Target Priority Matrix');
+    this.matrixBtn.textContent = 'Matrix';
+    this.matrixBtn.addEventListener('click', () => callbacks.onOpenTargetMatrix?.());
+
     this.responseDock = document.createElement('div');
     this.responseDock.className = 'response-dock';
+  }
+
+  public setShowDpsRatio(show: boolean): void {
+    this.showDpsRatio = Boolean(show);
+    this.dpsPillEl.classList.toggle('hidden', !this.showDpsRatio);
   }
 
   public createBottomOverlay(): HTMLElement {
@@ -158,6 +177,7 @@ export class HudView {
     left.className = 'arena-bottom-left';
     left.appendChild(this.dimmerBtn);
     left.appendChild(this.targetingBtn);
+    left.appendChild(this.matrixBtn);
     wrap.appendChild(left);
     wrap.appendChild(this.responseDock);
     return wrap;
@@ -166,8 +186,14 @@ export class HudView {
   public update(sim: Simulation, totalBankedDna: number): void {
     this.waveNumEl.textContent = `Wave ${sim.wave}`;
     const isBossWave = sim.wave % 10 === 0;
-    this.strainBadgeEl.textContent = isBossWave ? `S${sim.strain.id} · BOSS` : `S${sim.strain.id}`;
-    this.strainBadgeEl.classList.toggle('boss-warning', isBossWave);
+    const bossIncoming =
+      typeof sim.getBossIncomingCountdown === 'function' ? sim.getBossIncomingCountdown() : 0;
+    this.strainBadgeEl.textContent = isBossWave
+      ? `S${sim.strain.id} · BOSS`
+      : bossIncoming > 0
+        ? `S${sim.strain.id} · !${Math.ceil(bossIncoming)}s`
+        : `S${sim.strain.id}`;
+    this.strainBadgeEl.classList.toggle('boss-warning', isBossWave || bossIncoming > 0);
     this.waveFillEl.style.width = `${(sim.getWaveProgress() * 100).toFixed(1)}%`;
 
     this.atpEl.textContent = formatInt(sim.atp);
@@ -180,6 +206,16 @@ export class HudView {
       this.draftCountEl.textContent = String(pendingCount);
     } else {
       this.draftBtn.classList.add('hidden');
+    }
+
+    if (this.showDpsRatio) {
+      const ratio = typeof sim.getDpsToWaveHpRatio === 'function' ? sim.getDpsToWaveHpRatio() : 1;
+      const ratioText = ratio >= 10 ? `${Math.round(ratio)}×` : `${ratio.toFixed(1)}×`;
+      this.dpsPillEl.textContent = `DPS/HP ${ratioText}`;
+      this.dpsPillEl.classList.remove('hidden', 'ok', 'warn', 'danger');
+      this.dpsPillEl.classList.add(ratio >= 1.5 ? 'ok' : ratio >= 0.75 ? 'warn' : 'danger');
+    } else {
+      this.dpsPillEl.classList.add('hidden');
     }
 
     const boss = sim.getActiveBoss();
@@ -215,6 +251,8 @@ export class HudView {
     } else {
       this.targetingBtn.classList.add('hidden');
     }
+
+    this.matrixBtn.classList.toggle('hidden', !sim.stats.targetMatrixUnlocked);
 
     this.updateResponseChips(sim);
   }

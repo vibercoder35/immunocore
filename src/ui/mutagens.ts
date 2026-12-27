@@ -2,8 +2,10 @@ import {
   getMutagenLevel,
   getMutagenProgress,
   getNextSlotUnlockCost,
+  getOverclockCost,
   isMutagenBayUnlocked,
   MUTAGEN_DEFINITIONS,
+  MUTAGEN_MAX_OVERCLOCK,
   MUTAGEN_MAX_SLOTS,
   MUTAGEN_SLOT_COSTS,
   MUTAGEN_SYNTHESIS_COST,
@@ -28,6 +30,7 @@ export interface MutagenBayCallbacks {
   onUnlockSlot: () => void;
   onSynthesize: () => SynthesisResult | null;
   onToggleEquip: (id: MutagenId) => void;
+  onOverclock?: (id: MutagenId) => void;
   onLoadPreset?: (presetIndex: number) => void;
   onSavePreset?: (presetIndex: number) => void;
 }
@@ -37,6 +40,7 @@ export class MutagenBayModal {
   private readonly plasmidsEl: HTMLElement;
   private readonly slotsEl: HTMLElement;
   private readonly presetBtns: HTMLButtonElement[] = [];
+  private readonly presetLoadBtn: HTMLButtonElement;
   private readonly presetSaveBtn: HTMLButtonElement;
   private readonly synthBtn: HTMLButtonElement;
   private readonly synthMetaEl: HTMLElement;
@@ -75,6 +79,7 @@ export class MutagenBayModal {
           <button type="button" class="mutagen-preset-btn active" data-preset-index="0">Farm</button>
           <button type="button" class="mutagen-preset-btn" data-preset-index="1">Push</button>
           <button type="button" class="mutagen-preset-btn" data-preset-index="2">Boss</button>
+          <button type="button" class="mutagen-preset-load" id="mutagen-preset-load">Load</button>
           <button type="button" class="mutagen-preset-save" id="mutagen-preset-save">Save</button>
         </div>
 
@@ -96,20 +101,30 @@ export class MutagenBayModal {
 
     this.plasmidsEl = this.el.querySelector('#mutagen-plasmids')!;
     this.slotsEl = this.el.querySelector('#mutagen-slots-strip')!;
+    this.presetLoadBtn = this.el.querySelector('#mutagen-preset-load')!;
     this.presetSaveBtn = this.el.querySelector('#mutagen-preset-save')!;
     this.synthBtn = this.el.querySelector('#mutagen-synth-btn')!;
     this.synthMetaEl = this.el.querySelector('#mutagen-synth-meta')!;
     this.revealEl = this.el.querySelector('#mutagen-reveal')!;
     this.gridEl = this.el.querySelector('#mutagen-roster-grid')!;
 
+    // Selecting a preset chip only highlights/previews it; Load applies it explicitly
     this.el.querySelectorAll<HTMLButtonElement>('.mutagen-preset-btn').forEach((btn) => {
       this.presetBtns.push(btn);
       btn.addEventListener('click', () => {
         const idx = Number(btn.dataset.presetIndex ?? 0);
         this.selectedPresetIndex = Number.isInteger(idx) ? Math.max(0, Math.min(2, idx)) : 0;
-        this.presetBtns.forEach((b, i) => b.classList.toggle('active', i === this.selectedPresetIndex));
-        this.callbacks.onLoadPreset?.(this.selectedPresetIndex);
+        if (this.lastSave) {
+          this.syncPresetControls(this.lastSave);
+        } else {
+          this.presetBtns.forEach((b, i) => b.classList.toggle('active', i === this.selectedPresetIndex));
+        }
       });
+    });
+
+    this.presetLoadBtn.addEventListener('click', () => {
+      if (this.presetLoadBtn.disabled) return;
+      this.callbacks.onLoadPreset?.(this.selectedPresetIndex);
     });
 
     this.presetSaveBtn.addEventListener('click', () => {
@@ -129,6 +144,22 @@ export class MutagenBayModal {
         if (this.lastSave) this.render(this.lastSave);
       }
     });
+  }
+
+  private syncPresetControls(save: SaveData): void {
+    this.presetBtns.forEach((btn, i) => {
+      const preset = save.mutagenPresets[i];
+      const baseName = preset?.name ?? (['Farm', 'Push', 'Boss'][i] || `P${i + 1}`);
+      const count = preset?.mutagens.length ?? 0;
+      btn.textContent = count > 0 ? `${baseName} (${count})` : baseName;
+      btn.classList.toggle('active', i === this.selectedPresetIndex);
+    });
+    const selected = save.mutagenPresets[this.selectedPresetIndex];
+    const hasSaved = Boolean(selected && selected.mutagens.length > 0);
+    this.presetLoadBtn.disabled = !hasSaved;
+    this.presetLoadBtn.title = hasSaved
+      ? `Equip ${selected!.mutagens.length} saved mutagen(s) from ${selected!.name}`
+      : 'Selected preset is empty';
   }
 
   public show(save: SaveData): void {
@@ -152,14 +183,7 @@ export class MutagenBayModal {
     const unlockedSlots = Math.max(1, Math.min(MUTAGEN_MAX_SLOTS, save.mutagenSlotsUnlocked));
     const nextSlotCost = getNextSlotUnlockCost(unlockedSlots);
 
-    // Sync preset labels with saved counts
-    this.presetBtns.forEach((btn, i) => {
-      const preset = save.mutagenPresets[i];
-      const baseName = preset?.name ?? (['Farm', 'Push', 'Boss'][i] || `P${i + 1}`);
-      const count = preset?.mutagens.length ?? 0;
-      btn.textContent = count > 0 ? `${baseName} (${count})` : baseName;
-      btn.classList.toggle('active', i === this.selectedPresetIndex);
-    });
+    this.syncPresetControls(save);
 
     // 1. 5-Slot Top Strip
     this.slotsEl.innerHTML = '';
@@ -173,12 +197,13 @@ export class MutagenBayModal {
         if (equippedId) {
           const def = MUTAGEN_MAP[equippedId];
           const lvl = getMutagenLevel(save.mutagenCopies[equippedId] ?? 0);
+          const oc = lvl >= 5 ? (save.mutagenOverclock?.[equippedId] ?? 0) : 0;
           slotBtn.className = `mutagen-slot-card equipped rarity-${def.rarity}`;
           slotBtn.title = `Unequip ${def.name}`;
           slotBtn.innerHTML = `
             <span class="mutagen-slot-icon">${def.iconSvg}</span>
             <span class="mutagen-slot-name">${def.shortName}</span>
-            <span class="mutagen-slot-lvl">Lv.${lvl}</span>
+            <span class="mutagen-slot-lvl">Lv.${lvl}${oc > 0 ? `+${oc}` : ''}</span>
           `;
           slotBtn.addEventListener('click', () => this.callbacks.onToggleEquip(equippedId));
         } else {
@@ -213,8 +238,8 @@ export class MutagenBayModal {
     const eligible = getEligibleSynthesisPool(save.mutagenCopies);
     if (eligible.length === 0) {
       this.synthBtn.disabled = true;
-      this.synthBtn.textContent = 'All 8 Mutagens Maxed (Lv. 5)';
-      this.synthMetaEl.textContent = 'Every Mutagen is at maximum Level 5.';
+      this.synthBtn.textContent = `All ${MUTAGEN_DEFINITIONS.length} Mutagens Maxed (Lv. 5)`;
+      this.synthMetaEl.textContent = 'Every Mutagen is at maximum Level 5 — Overclock below!';
     } else {
       const canSynth = save.plasmids >= MUTAGEN_SYNTHESIS_COST;
       this.synthBtn.disabled = !canSynth;
@@ -248,13 +273,18 @@ export class MutagenBayModal {
       this.revealEl.classList.add('hidden');
     }
 
-    // 4. Scrollable 8-Mutagen Roster Grid
+    // 4. Scrollable Mutagen Roster Grid (with Overclock controls for maxed Lv. 5 cards)
     this.gridEl.innerHTML = '';
     for (const def of MUTAGEN_DEFINITIONS) {
       const prog = getMutagenProgress(save.mutagenCopies[def.id] ?? 0);
       const owned = prog.level >= 1;
       const equipped = save.equippedMutagens.includes(def.id);
       const slotsFull = save.equippedMutagens.length >= unlockedSlots;
+      const ocLevel = prog.isMaxed ? (save.mutagenOverclock?.[def.id] ?? 0) : 0;
+      const ocCost = prog.isMaxed && ocLevel < MUTAGEN_MAX_OVERCLOCK ? getOverclockCost(ocLevel) : null;
+
+      const wrap = document.createElement('div');
+      wrap.className = `mutagen-card-wrap`;
 
       const card = document.createElement('button');
       card.type = 'button';
@@ -264,7 +294,9 @@ export class MutagenBayModal {
 
       const progressPct = owned ? prog.progressRatio * 100 : 0;
       const copyLabel = prog.isMaxed
-        ? 'MAX'
+        ? ocLevel > 0
+          ? `OC+${ocLevel}`
+          : 'MAX'
         : owned
           ? `${prog.copies} / ${prog.nextThreshold}`
           : `0 / 1`;
@@ -286,7 +318,7 @@ export class MutagenBayModal {
               <span>${def.role}</span>
             </div>
           </div>
-          <span class="mutagen-card-level">${owned ? `Lv.${prog.level}` : 'Locked'}</span>
+          <span class="mutagen-card-level">${owned ? `Lv.${prog.level}${ocLevel > 0 ? `+${ocLevel}` : ''}` : 'Locked'}</span>
         </div>
         <div class="mutagen-card-effect">${def.effectSummary(owned ? prog.level : 1)}</div>
         <div class="mutagen-progress-wrap">
@@ -301,7 +333,28 @@ export class MutagenBayModal {
       if (owned) {
         card.addEventListener('click', () => this.callbacks.onToggleEquip(def.id));
       }
-      this.gridEl.appendChild(card);
+      wrap.appendChild(card);
+
+      if (prog.isMaxed) {
+        const ocBtn = document.createElement('button');
+        ocBtn.type = 'button';
+        ocBtn.className = 'mutagen-overclock-btn';
+        ocBtn.dataset.mutagenId = def.id;
+        if (ocCost === null) {
+          ocBtn.disabled = true;
+          ocBtn.textContent = `OC MAX (+${MUTAGEN_MAX_OVERCLOCK})`;
+        } else {
+          const canOc = save.plasmids >= ocCost;
+          ocBtn.disabled = !canOc;
+          ocBtn.textContent = `Overclock +1 (OC+${ocLevel}→${ocLevel + 1}) · 🧪 ${ocCost}`;
+          if (canOc) {
+            ocBtn.addEventListener('click', () => this.callbacks.onOverclock?.(def.id));
+          }
+        }
+        wrap.appendChild(ocBtn);
+      }
+
+      this.gridEl.appendChild(wrap);
     }
   }
 }

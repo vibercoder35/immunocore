@@ -1,6 +1,7 @@
 import {
   createDefaultMutagenPresets,
   MUTAGEN_MAX_COPIES,
+  MUTAGEN_MAX_OVERCLOCK,
   MUTAGEN_MAX_SLOTS,
   MUTAGEN_PRESET_COUNT,
   MUTAGEN_PRESET_NAMES,
@@ -13,11 +14,21 @@ import {
   PERK_MAP,
   VALID_PERK_IDS,
 } from '../data/perks';
+import { VALID_PHENOTYPE_IDS } from '../data/phenotypes';
 import { RESEARCH_MAP, RESPONSE_MAP } from '../data/research';
-import { createEmptyTelemetrySnapshot, DAMAGE_SOURCES, PATHOGEN_TYPES } from '../data/strains';
+import {
+  createEmptyTelemetrySnapshot,
+  DAMAGE_SOURCES,
+  PATHOGEN_TYPES,
+  VALID_PRESSURE_IDS,
+} from '../data/strains';
 import type {
   AutonomicConfig,
+  AutonomicStrategy,
+  BiohazardPressureId,
+  CauseOfBreach,
   CombatTelemetrySnapshot,
+  CorePhenotypeId,
   EquippedMutagenState,
   GameSettings,
   MutagenId,
@@ -29,16 +40,31 @@ import type {
   ResearchId,
   ResponseId,
   ResponseTriggerMode,
+  RunHistoryEntry,
   RunSnapshot,
   SaveData,
   StatId,
   TargetingPriority,
+  TargetPriorityRule,
   TraitId,
 } from '../data/types';
 import { STAT_MAP, TRAIT_MAP } from '../data/upgrades';
 
-export const SAVE_SCHEMA_VERSION = 3;
+export const SAVE_SCHEMA_VERSION = 4;
 export const STORAGE_KEY = 'immunocore_save_v1';
+export const MAX_RUN_HISTORY = 25;
+
+export const VALID_TARGET_RULES: readonly TargetPriorityRule[] = [
+  'phage',
+  'biofilm',
+  'amoeba',
+  'boss',
+  'fastest',
+  'highestHp',
+  'closest',
+];
+
+const DEFAULT_TARGET_QUEUE: readonly TargetPriorityRule[] = ['phage', 'biofilm', 'closest'];
 
 const VALID_PRIORITIES: readonly TargetingPriority[] = [
   'closest',
@@ -55,6 +81,8 @@ const VALID_AUTONOMIC_MODES: readonly AutonomicConfig['mode'][] = [
   'membrane',
   'metabolism',
 ];
+
+const VALID_AUTONOMIC_STRATEGIES: readonly AutonomicStrategy[] = ['cheapest', 'roundRobin'];
 
 const RESPONSE_IDS: readonly ResponseId[] = ['feverPulse', 'cytokineStorm', 'adrenalineSurge'];
 
@@ -93,6 +121,12 @@ function createDefaultSettings(): GameSettings {
     oledDimmerEnabled: false,
     hapticsEnabled: true,
     autoPickPerks: false,
+    autoReInoculate: false,
+    targetPriorityQueue: [...DEFAULT_TARGET_QUEUE],
+    showDpsRatio: true,
+    colorblindMode: false,
+    ambientEnabled: false,
+    ambientVolume: 0.25,
     responseModes: createDefaultResponseModes(),
   };
 }
@@ -102,6 +136,8 @@ function createDefaultAutonomicConfig(): AutonomicConfig {
     enabled: false,
     mode: 'pinned',
     pinnedStats: [],
+    strategy: 'cheapest',
+    atpReserve: 0,
   };
 }
 
@@ -109,6 +145,7 @@ export function createDefaultSave(): SaveData {
   return {
     schemaVersion: SAVE_SCHEMA_VERSION,
     updatedAt: new Date().toISOString(),
+    lastActiveAt: Date.now(),
     dna: 0,
     plasmids: 0,
     mutagenBayUnlocked: false,
@@ -116,10 +153,17 @@ export function createDefaultSave(): SaveData {
     mutagenCopies: {},
     equippedMutagens: [],
     mutagenPresets: createDefaultMutagenPresets(),
+    mutagenOverclock: {},
     claimedMilestones: [],
     selectedStrain: 1,
     unlockedStrains: 1,
     highestWaveByStrain: { '1': 0, '2': 0, '3': 0, '4': 0, '5': 0 },
+    bestDnaPerMinByStrain: {},
+    runHistory: [],
+    selectedPhenotype: 'macrophage',
+    unlockedPhenotypes: { macrophage: true },
+    pressureModifiers: [],
+    onboardingStep: 0,
     genomeLevels: {},
     unlockedTraits: {},
     researchLevels: {},
@@ -191,8 +235,41 @@ function sanitizeEquippedStates(raw: unknown): EquippedMutagenState[] {
     const id = rawId as MutagenId;
     if (out.some((e) => e.id === id)) continue;
     const level = Math.max(1, Math.min(5, asNonNegInt(ownProp(item, 'level'), 1, 5)));
-    out.push({ id, level });
+    const oc =
+      level >= 5 ? asNonNegInt(ownProp(item, 'overclock'), 0, MUTAGEN_MAX_OVERCLOCK) : 0;
+    out.push(oc > 0 ? { id, level, overclock: oc } : { id, level });
     if (out.length >= MUTAGEN_MAX_SLOTS) break;
+  }
+  return out;
+}
+
+function sanitizeTargetQueue(raw: unknown): TargetPriorityRule[] {
+  if (!Array.isArray(raw)) return [...DEFAULT_TARGET_QUEUE];
+  const out: TargetPriorityRule[] = [];
+  for (const item of raw) {
+    if (
+      typeof item === 'string' &&
+      VALID_TARGET_RULES.includes(item as TargetPriorityRule) &&
+      !out.includes(item as TargetPriorityRule)
+    ) {
+      out.push(item as TargetPriorityRule);
+      if (out.length >= 3) break;
+    }
+  }
+  return out.length > 0 ? out : [...DEFAULT_TARGET_QUEUE];
+}
+
+function sanitizePressureModifiers(raw: unknown): BiohazardPressureId[] {
+  if (!Array.isArray(raw)) return [];
+  const out: BiohazardPressureId[] = [];
+  for (const item of raw) {
+    if (
+      typeof item === 'string' &&
+      VALID_PRESSURE_IDS.has(item) &&
+      !out.includes(item as BiohazardPressureId)
+    ) {
+      out.push(item as BiohazardPressureId);
+    }
   }
   return out;
 }
@@ -227,6 +304,9 @@ function sanitizeSettings(raw: unknown): GameSettings {
       : d.targetingPriority;
   const rawVol = ownProp(raw, 'volume');
   const vol = typeof rawVol === 'number' && Number.isFinite(rawVol) ? rawVol : d.volume;
+  const rawAmbVol = ownProp(raw, 'ambientVolume');
+  const ambVol =
+    typeof rawAmbVol === 'number' && Number.isFinite(rawAmbVol) ? rawAmbVol : d.ambientVolume;
 
   const rawFloat = ownProp(raw, 'showFloatingNumbers');
   const rawReduced = ownProp(raw, 'reducedParticles');
@@ -235,6 +315,10 @@ function sanitizeSettings(raw: unknown): GameSettings {
   const rawDimmer = ownProp(raw, 'oledDimmerEnabled');
   const rawHaptics = ownProp(raw, 'hapticsEnabled');
   const rawAutoPick = ownProp(raw, 'autoPickPerks');
+  const rawAutoReInoc = ownProp(raw, 'autoReInoculate');
+  const rawDpsRatio = ownProp(raw, 'showDpsRatio');
+  const rawColorblind = ownProp(raw, 'colorblindMode');
+  const rawAmbient = ownProp(raw, 'ambientEnabled');
 
   return {
     showFloatingNumbers: typeof rawFloat === 'boolean' ? rawFloat : d.showFloatingNumbers,
@@ -246,6 +330,12 @@ function sanitizeSettings(raw: unknown): GameSettings {
     oledDimmerEnabled: typeof rawDimmer === 'boolean' ? rawDimmer : d.oledDimmerEnabled,
     hapticsEnabled: typeof rawHaptics === 'boolean' ? rawHaptics : d.hapticsEnabled,
     autoPickPerks: typeof rawAutoPick === 'boolean' ? rawAutoPick : d.autoPickPerks,
+    autoReInoculate: typeof rawAutoReInoc === 'boolean' ? rawAutoReInoc : d.autoReInoculate,
+    targetPriorityQueue: sanitizeTargetQueue(ownProp(raw, 'targetPriorityQueue')),
+    showDpsRatio: typeof rawDpsRatio === 'boolean' ? rawDpsRatio : d.showDpsRatio,
+    colorblindMode: typeof rawColorblind === 'boolean' ? rawColorblind : d.colorblindMode,
+    ambientEnabled: typeof rawAmbient === 'boolean' ? rawAmbient : d.ambientEnabled,
+    ambientVolume: Math.max(0, Math.min(1, ambVol)),
     responseModes: sanitizeResponseModes(ownProp(raw, 'responseModes'), d.responseModes),
   };
 }
@@ -277,11 +367,18 @@ function sanitizeAutonomicConfig(raw: unknown): AutonomicConfig {
   const rawEnabled = ownProp(raw, 'enabled');
   const rawMode = ownProp(raw, 'mode');
   const rawPinned = ownProp(raw, 'pinnedStats');
+  const rawStrategy = ownProp(raw, 'strategy');
+  const rawReserve = ownProp(raw, 'atpReserve');
 
   const mode =
     typeof rawMode === 'string' && VALID_AUTONOMIC_MODES.includes(rawMode as AutonomicConfig['mode'])
       ? (rawMode as AutonomicConfig['mode'])
       : d.mode;
+  const strategy: AutonomicStrategy =
+    typeof rawStrategy === 'string' &&
+    VALID_AUTONOMIC_STRATEGIES.includes(rawStrategy as AutonomicStrategy)
+      ? (rawStrategy as AutonomicStrategy)
+      : 'cheapest';
 
   const pinnedStats: StatId[] = [];
   if (Array.isArray(rawPinned)) {
@@ -298,6 +395,8 @@ function sanitizeAutonomicConfig(raw: unknown): AutonomicConfig {
     enabled: typeof rawEnabled === 'boolean' ? rawEnabled : d.enabled,
     mode,
     pinnedStats,
+    strategy,
+    atpReserve: asNonNegFinite(rawReserve, 0),
   };
 }
 
@@ -451,6 +550,57 @@ function sanitizeTelemetrySnapshot(raw: unknown): CombatTelemetrySnapshot {
   return out;
 }
 
+function sanitizeCauseOfBreach(raw: unknown): CauseOfBreach | null {
+  if (!isRecord(raw)) return null;
+  const rawType = ownProp(raw, 'pathogenType');
+  if (typeof rawType !== 'string' || !PATHOGEN_TYPES.includes(rawType as PathogenType)) {
+    return null;
+  }
+  const wave = Math.max(1, asNonNegInt(ownProp(raw, 'wave'), 1, 100000));
+  const fatalDamage = asNonNegFinite(ownProp(raw, 'fatalDamage'), 0);
+  return { pathogenType: rawType as PathogenType, fatalDamage, wave };
+}
+
+function sanitizeRunHistory(raw: unknown): RunHistoryEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const out: RunHistoryEntry[] = [];
+  for (const item of raw) {
+    if (out.length >= MAX_RUN_HISTORY) break;
+    if (!isRecord(item)) continue;
+    const rawPheno = ownProp(item, 'phenotype');
+    const phenotype: CorePhenotypeId =
+      typeof rawPheno === 'string' && VALID_PHENOTYPE_IDS.has(rawPheno)
+        ? (rawPheno as CorePhenotypeId)
+        : 'macrophage';
+    const rawTs = ownProp(item, 'timestamp');
+    out.push({
+      id: asNonNegInt(ownProp(item, 'id'), out.length + 1, 1e12),
+      timestamp: typeof rawTs === 'string' ? rawTs : new Date(0).toISOString(),
+      strainId: Math.max(1, Math.min(5, asNonNegInt(ownProp(item, 'strainId'), 1, 5))),
+      phenotype,
+      pressureCount: asNonNegInt(ownProp(item, 'pressureCount'), 0, 4),
+      waveReached: Math.max(1, asNonNegInt(ownProp(item, 'waveReached'), 1, 100000)),
+      duration: asNonNegFinite(ownProp(item, 'duration'), 0),
+      realDuration: asNonNegFinite(ownProp(item, 'realDuration'), 0),
+      kills: asNonNegInt(ownProp(item, 'kills'), 0, 1e9),
+      bossKills: asNonNegInt(ownProp(item, 'bossKills'), 0, 1e7),
+      totalDnaEarned: asNonNegFinite(ownProp(item, 'totalDnaEarned'), 0),
+      totalPlasmidsEarned: asNonNegInt(ownProp(item, 'totalPlasmidsEarned'), 0, 1e9),
+      dnaPerMin: asNonNegFinite(ownProp(item, 'dnaPerMin'), 0),
+      atpPerMin: asNonNegFinite(ownProp(item, 'atpPerMin'), 0),
+      plasmidsPerHour: asNonNegFinite(ownProp(item, 'plasmidsPerHour'), 0),
+      causeOfBreach: sanitizeCauseOfBreach(ownProp(item, 'causeOfBreach')),
+      equippedMutagens: sanitizeEquippedStates(ownProp(item, 'equippedMutagens')),
+      activePerks: sanitizeLevelMap<PerkId>(
+        ownProp(item, 'activePerks'),
+        VALID_PERK_IDS,
+        (k) => PERK_MAP[k].maxStacks,
+      ),
+    });
+  }
+  return out;
+}
+
 function sanitizeSnapshot(
   raw: unknown,
   fallbackResponseModes: Record<ResponseId, ResponseTriggerMode>,
@@ -486,6 +636,13 @@ function sanitizeSnapshot(
     fallbackResponseModes,
   );
   const telemetry = sanitizeTelemetrySnapshot(ownProp(raw, 'telemetry'));
+  const rawPheno = ownProp(raw, 'phenotype');
+  const phenotype: CorePhenotypeId =
+    typeof rawPheno === 'string' && VALID_PHENOTYPE_IDS.has(rawPheno)
+      ? (rawPheno as CorePhenotypeId)
+      : 'macrophage';
+  const pressureModifiers =
+    strainId === 5 ? sanitizePressureModifiers(ownProp(raw, 'pressureModifiers')) : [];
 
   return {
     strainId,
@@ -526,6 +683,8 @@ function sanitizeSnapshot(
     pendingDrafts,
     responseModes,
     telemetry,
+    phenotype,
+    pressureModifiers,
   };
 }
 
@@ -578,6 +737,15 @@ export function validateAndMigrateSave(raw: unknown): {
     );
   }
 
+  const bestDnaPerMinByStrain: Record<string, number> = {};
+  const rawBestDpm = ownProp(raw, 'bestDnaPerMinByStrain');
+  if (isRecord(rawBestDpm)) {
+    for (let i = 1; i <= 5; i++) {
+      const val = asNonNegFinite(ownProp(rawBestDpm, String(i)), 0);
+      if (val > 0) bestDnaPerMinByStrain[String(i)] = val;
+    }
+  }
+
   const unlockedTraits: Partial<Record<TraitId, boolean>> = {};
   const rawTraits = ownProp(raw, 'unlockedTraits');
   if (isRecord(rawTraits)) {
@@ -588,7 +756,24 @@ export function validateAndMigrateSave(raw: unknown): {
     }
   }
 
-  // Mutagen Bay v2/v3 fields (migrated cleanly with defaults when upgrading from v1)
+  const unlockedPhenotypes: Partial<Record<CorePhenotypeId, boolean>> = { macrophage: true };
+  const rawPhenos = ownProp(raw, 'unlockedPhenotypes');
+  if (isRecord(rawPhenos)) {
+    for (const k of Object.keys(rawPhenos)) {
+      if (VALID_PHENOTYPE_IDS.has(k) && ownProp(rawPhenos, k) === true) {
+        unlockedPhenotypes[k as CorePhenotypeId] = true;
+      }
+    }
+  }
+  const rawSelPheno = ownProp(raw, 'selectedPhenotype');
+  const selectedPhenotype: CorePhenotypeId =
+    typeof rawSelPheno === 'string' &&
+    VALID_PHENOTYPE_IDS.has(rawSelPheno) &&
+    unlockedPhenotypes[rawSelPheno as CorePhenotypeId]
+      ? (rawSelPheno as CorePhenotypeId)
+      : 'macrophage';
+
+  // Mutagen Bay v2/v3/v4 fields
   const mutagenSlotsUnlocked = Math.max(
     1,
     Math.min(
@@ -601,6 +786,18 @@ export function validateAndMigrateSave(raw: unknown): {
     VALID_MUTAGEN_IDS,
     () => MUTAGEN_MAX_COPIES,
   );
+  const mutagenOverclock: Partial<Record<MutagenId, number>> = {};
+  const rawOc = ownProp(raw, 'mutagenOverclock');
+  if (isRecord(rawOc)) {
+    for (const k of Object.keys(rawOc)) {
+      if (!VALID_MUTAGEN_IDS.has(k)) continue;
+      const id = k as MutagenId;
+      // Only maxed Lv. 5 mutagens may retain Overclock tiers
+      if ((mutagenCopies[id] ?? 0) < MUTAGEN_MAX_COPIES) continue;
+      const oc = asNonNegInt(ownProp(rawOc, id), 0, MUTAGEN_MAX_OVERCLOCK);
+      if (oc > 0) mutagenOverclock[id] = oc;
+    }
+  }
   const equippedMutagens = sanitizePresetMutagens(
     ownProp(raw, 'equippedMutagens'),
     mutagenCopies,
@@ -648,12 +845,21 @@ export function validateAndMigrateSave(raw: unknown): {
 
   const settings = sanitizeSettings(ownProp(raw, 'settings'));
   const rawUpdatedAt = ownProp(raw, 'updatedAt');
+  const rawLastActive = ownProp(raw, 'lastActiveAt');
+  const parsedUpdatedMs =
+    typeof rawUpdatedAt === 'string' ? Date.parse(rawUpdatedAt) : Number.NaN;
+  const fallbackLastActive =
+    Number.isFinite(parsedUpdatedMs) && parsedUpdatedMs > 0 ? parsedUpdatedMs : 0;
+  const lastActiveAt = asNonNegInt(rawLastActive, fallbackLastActive, 1e15);
   const rawCodex = ownProp(raw, 'codex');
   const hasCodexProp = rawCodex !== undefined;
+  const defaultOnboarding = lifetimeStats.runsCompleted >= 1 ? 3 : 0;
+  const onboardingStep = asNonNegInt(ownProp(raw, 'onboardingStep'), defaultOnboarding, 3);
 
   const data: SaveData = {
     schemaVersion: SAVE_SCHEMA_VERSION,
     updatedAt: typeof rawUpdatedAt === 'string' ? rawUpdatedAt : new Date().toISOString(),
+    lastActiveAt,
     dna: asNonNegFinite(ownProp(raw, 'dna'), 0),
     plasmids: asNonNegInt(ownProp(raw, 'plasmids'), 0, 1e9),
     mutagenBayUnlocked,
@@ -661,10 +867,17 @@ export function validateAndMigrateSave(raw: unknown): {
     mutagenCopies,
     equippedMutagens,
     mutagenPresets,
+    mutagenOverclock,
     claimedMilestones,
     selectedStrain,
     unlockedStrains,
     highestWaveByStrain,
+    bestDnaPerMinByStrain,
+    runHistory: sanitizeRunHistory(ownProp(raw, 'runHistory')),
+    selectedPhenotype,
+    unlockedPhenotypes,
+    pressureModifiers: sanitizePressureModifiers(ownProp(raw, 'pressureModifiers')),
+    onboardingStep,
     genomeLevels: sanitizeLevelMap<StatId>(
       ownProp(raw, 'genomeLevels'),
       STAT_KEYS,

@@ -19,7 +19,7 @@ import type { EquippedMutagenState, MutagenId } from '../../src/data/types';
 
 describe('New Bio-Research definitions (evolutionAutopick & autonomicReflex)', () => {
   it('registers evolutionAutopick and autonomicReflex in RESEARCH_DEFINITIONS and RESEARCH_MAP', () => {
-    expect(RESEARCH_DEFINITIONS).toHaveLength(8);
+    expect(RESEARCH_DEFINITIONS).toHaveLength(10);
 
     const autopick = RESEARCH_MAP.evolutionAutopick;
     expect(autopick).toBeDefined();

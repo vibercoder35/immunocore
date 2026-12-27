@@ -102,7 +102,7 @@ describe('Mutagen copy thresholds, synthesis pool, and Plasmid scaling', () => {
   it('enforces copy thresholds, level curve, pool exhaustion, and deterministic rarity tiers', () => {
     expect(MUTAGEN_COPY_THRESHOLDS).toEqual([1, 2, 4, 8, 15]);
     expect(MUTAGEN_MAX_COPIES).toBe(15);
-    expect(MUTAGEN_DEFINITIONS).toHaveLength(8);
+    expect(MUTAGEN_DEFINITIONS).toHaveLength(12);
 
     expect(getMutagenLevel(-1)).toBe(0);
     expect(getMutagenLevel(0)).toBe(0);

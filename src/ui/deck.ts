@@ -17,6 +17,8 @@ export interface DeckCallbacks {
   onTogglePin?: (id: StatId) => void;
   onSetAutonomicEnabled?: (enabled: boolean) => void;
   onSetAutonomicMode?: (mode: 'pinned' | StatCategory) => void;
+  onCycleAutonomicStrategy?: () => void;
+  onCycleAutonomicReserve?: () => void;
 }
 
 interface CardRefs {
@@ -49,6 +51,8 @@ export class AdaptationDeck {
   private readonly autoBarEl: HTMLElement;
   private readonly autoToggleBtn: HTMLButtonElement;
   private readonly autoPinCountEl: HTMLElement;
+  private readonly autoStrategyBtn: HTMLButtonElement;
+  private readonly autoReserveBtn: HTMLButtonElement;
   private readonly autoModeGroupEl: HTMLElement;
   private readonly autoModeBtns = new Map<'pinned' | StatCategory, HTMLButtonElement>();
   private readonly gridEl: HTMLElement;
@@ -94,6 +98,8 @@ export class AdaptationDeck {
       <div class="deck-autonomic-bar hidden" id="deck-autonomic-bar">
         <button type="button" class="auto-toggle-btn" id="autonomic-toggle-btn">AUTO: OFF</button>
         <span class="auto-pin-count tabular" id="autonomic-pin-count">0/1 Pins</span>
+        <button type="button" class="auto-mode-btn" id="autonomic-strategy-btn" title="Auto-buy strategy">Cheapest</button>
+        <button type="button" class="auto-mode-btn tabular" id="autonomic-reserve-btn" title="Minimum ATP reserve floor">Keep 0</button>
         <div class="auto-mode-group hidden" id="autonomic-mode-group">
           ${AUTO_MODES.map(
             (m) =>
@@ -136,14 +142,22 @@ export class AdaptationDeck {
     this.autoBarEl = this.el.querySelector('#deck-autonomic-bar')!;
     this.autoToggleBtn = this.el.querySelector('#autonomic-toggle-btn')!;
     this.autoPinCountEl = this.el.querySelector('#autonomic-pin-count')!;
+    this.autoStrategyBtn = this.el.querySelector('#autonomic-strategy-btn')!;
+    this.autoReserveBtn = this.el.querySelector('#autonomic-reserve-btn')!;
     this.autoModeGroupEl = this.el.querySelector('#autonomic-mode-group')!;
     this.gridEl = this.el.querySelector('#deck-upgrade-grid')!;
 
     this.autoToggleBtn.addEventListener('click', () => {
       this.callbacks.onSetAutonomicEnabled?.(!this.lastAutonomicEnabled);
     });
+    this.autoStrategyBtn.addEventListener('click', () => {
+      this.callbacks.onCycleAutonomicStrategy?.();
+    });
+    this.autoReserveBtn.addEventListener('click', () => {
+      this.callbacks.onCycleAutonomicReserve?.();
+    });
 
-    this.el.querySelectorAll<HTMLButtonElement>('.auto-mode-btn').forEach((btn) => {
+    this.el.querySelectorAll<HTMLButtonElement>('.auto-mode-btn[data-auto-mode]').forEach((btn) => {
       const m = btn.dataset.autoMode as 'pinned' | StatCategory;
       this.autoModeBtns.set(m, btn);
       btn.addEventListener('click', () => {
@@ -165,14 +179,16 @@ export class AdaptationDeck {
     this.el.querySelectorAll<HTMLButtonElement>('.tab-btn').forEach((btn) => {
       const tab = btn.dataset.tab as StatCategory;
       this.tabButtons.set(tab, btn);
-      btn.addEventListener('click', () => {
-        if (this.currentTab === tab) return;
-        this.currentTab = tab;
-        this.tabButtons.forEach((b, k) => b.classList.toggle('active', k === tab));
-        this.lastTraitSignature = '';
-        this.callbacks.onTabChange?.(tab);
-      });
+      btn.addEventListener('click', () => this.setTab(tab));
     });
+  }
+
+  public setTab(tab: StatCategory): void {
+    if (this.currentTab === tab) return;
+    this.currentTab = tab;
+    this.tabButtons.forEach((b, k) => b.classList.toggle('active', k === tab));
+    this.lastTraitSignature = '';
+    this.callbacks.onTabChange?.(tab);
   }
 
   public getMultiplier(): BuyMultiplier {
@@ -317,6 +333,12 @@ export class AdaptationDeck {
       this.autoToggleBtn.classList.toggle('on', sim.autonomicConfig.enabled);
       const pinnedCount = sim.autonomicConfig.pinnedStats.length;
       this.autoPinCountEl.textContent = `${pinnedCount}/${autoSlots} Pins`;
+      const isRR = sim.autonomicConfig.strategy === 'roundRobin';
+      this.autoStrategyBtn.textContent = isRR ? 'Round-Robin' : 'Cheapest';
+      this.autoStrategyBtn.classList.toggle('active', isRR);
+      const keep = Math.max(0, sim.autonomicConfig.atpReserve ?? 0);
+      this.autoReserveBtn.textContent = keep > 0 ? `Keep ${formatInt(keep)}` : 'Keep 0';
+      this.autoReserveBtn.classList.toggle('active', keep > 0);
       this.autoModeGroupEl.classList.toggle('hidden', !sim.stats.autonomicCategoryUnlocked);
       this.autoModeBtns.forEach((b, m) => {
         b.classList.toggle('active', sim.autonomicConfig.mode === m);

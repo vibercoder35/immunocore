@@ -15,6 +15,7 @@ import {
   rollPerkDraftChoices,
   VALID_PERK_IDS,
 } from '../data/perks';
+import { CORE_PHENOTYPE_MAP, VALID_PHENOTYPE_IDS } from '../data/phenotypes';
 import { getResponseCooldown, RESPONSE_MAP } from '../data/research';
 import {
   BIOFILM_AURA_DR,
@@ -32,19 +33,26 @@ import {
   PATHOGEN_CONFIGS,
   PATHOGEN_TYPES,
   STRAIN_UNLOCK_WAVE,
+  VALID_PRESSURE_IDS,
   WAVE_SPAWN_DURATION,
   WAVE_TOTAL_DURATION,
 } from '../data/strains';
 import type {
   AutonomicConfig,
+  BiohazardPressureId,
   BossPhaseKind,
+  BreachCorridorState,
   BuyMultiplier,
   CauseOfBreach,
   CombatTelemetry,
   CombatTelemetrySnapshot,
   ComputedStats,
+  CorePhenotypeId,
   DamageSource,
   EquippedMutagenState,
+  HijackedDroneEntity,
+  NetZoneEntity,
+  NutrientBloomEntity,
   PathogenCodexEntry,
   PathogenEntity,
   PathogenType,
@@ -61,6 +69,7 @@ import type {
   StatId,
   StrainConfig,
   TargetingPriority,
+  TargetPriorityRule,
   TraitId,
 } from '../data/types';
 import {
@@ -97,6 +106,30 @@ const MAX_AUTOBUYS_PER_TICK = 4;
 const VIRAL_BURST_ELAPSED = 6.5;
 const PHAGE_UNLATCH_KNOCK_SPEED_SQ = 25 * 25;
 const CODEX_MAX_KILLS = 1e12;
+const BLOOM_OVERCHARGE_DURATION = 6.0;
+const BLOOM_OVERCHARGE_DMG_MULT = 1.3;
+const BLOOM_RADIUS = 13;
+const BLOOM_MAX_LIFE = 18;
+const BLOOM_MAX_ACTIVE = 2;
+const BREACH_TELEGRAPH_DURATION = 2.5;
+const BREACH_ACTIVE_DURATION = 9.0;
+const BREACH_ARC_WIDTH = Math.PI / 3;
+const NET_ZONE_RADIUS = 46;
+const NET_ZONE_DURATION = 3.5;
+const NET_ZONE_SLOW = 0.45;
+const HIJACKED_DRONE_MAX = 4;
+const HIJACKED_DRONE_LIFE = 6.5;
+const HIJACKED_DRONE_SPEED = 148;
+const CATALYTIC_SHAVE_CAP_PER_SEC = 2.5;
+const VALID_TARGET_RULES: ReadonlySet<string> = new Set<TargetPriorityRule>([
+  'boss',
+  'phage',
+  'amoeba',
+  'biofilm',
+  'highestHp',
+  'fastest',
+  'closest',
+]);
 const VALID_CATEGORIES: ReadonlySet<string> = new Set<StatCategory>([
   'antibodies',
   'membrane',
@@ -202,6 +235,10 @@ export interface SimStartOptions {
   claimedMilestones?: string[];
   mutagenBayAlreadyUnlocked?: boolean;
   targetingPriority?: TargetingPriority;
+  targetPriorityQueue?: TargetPriorityRule[];
+  codex?: Partial<Record<PathogenType, PathogenCodexEntry>>;
+  phenotype?: CorePhenotypeId;
+  pressureModifiers?: BiohazardPressureId[];
   previousHighestWave?: number;
   unlockedStrainsCount?: number;
   autoPickPerks?: boolean;
@@ -232,9 +269,22 @@ function safeRatePerInterval(amount: number, seconds: number, intervalSec: numbe
   return Number.isFinite(raw) ? raw : Number.MAX_VALUE;
 }
 
+function sanitizeTargetQueue(raw?: TargetPriorityRule[] | null): TargetPriorityRule[] {
+  const out: TargetPriorityRule[] = [];
+  if (Array.isArray(raw)) {
+    for (const r of raw) {
+      if (typeof r === 'string' && VALID_TARGET_RULES.has(r) && !out.includes(r as TargetPriorityRule)) {
+        out.push(r as TargetPriorityRule);
+        if (out.length >= 3) break;
+      }
+    }
+  }
+  return out.length > 0 ? out : ['phage', 'biofilm', 'closest'];
+}
+
 function sanitizeAutonomicConfig(raw?: AutonomicConfig | null): AutonomicConfig {
   if (!raw || typeof raw !== 'object') {
-    return { enabled: false, mode: 'pinned', pinnedStats: [] };
+    return { enabled: false, mode: 'pinned', pinnedStats: [], strategy: 'cheapest', atpReserve: 0 };
   }
   const mode: AutonomicConfig['mode'] =
     raw.mode === 'pinned' || VALID_CATEGORIES.has(raw.mode) ? raw.mode : 'pinned';
@@ -251,10 +301,18 @@ function sanitizeAutonomicConfig(raw?: AutonomicConfig | null): AutonomicConfig 
       }
     }
   }
+  const strategy: AutonomicConfig['strategy'] =
+    raw.strategy === 'roundRobin' ? 'roundRobin' : 'cheapest';
+  const rawReserve = Number(raw.atpReserve ?? 0);
+  const atpReserve = Number.isFinite(rawReserve)
+    ? Math.max(0, Math.min(1e9, Math.floor(rawReserve)))
+    : 0;
   return {
     enabled: Boolean(raw.enabled),
     mode,
     pinnedStats,
+    strategy,
+    atpReserve,
   };
 }
 
@@ -344,11 +402,13 @@ export class Simulation {
       hitIds: [],
       bounceDepth: 0,
       sourceType: undefined,
+      pierceLeft: 0,
     }),
     (pr) => {
       pr.hitIds.length = 0;
       pr.bounceDepth = 0;
       pr.sourceType = undefined;
+      pr.pierceLeft = 0;
     },
     48,
     450,
@@ -391,6 +451,17 @@ export class Simulation {
 
   public readonly beams: BeamEffect[] = [];
   public readonly pulseRings: PulseRingEffect[] = [];
+  public readonly blooms: NutrientBloomEntity[] = [];
+  public readonly hijackedDrones: HijackedDroneEntity[] = [];
+  public readonly netZones: NetZoneEntity[] = [];
+  public breachCorridor: BreachCorridorState = {
+    active: false,
+    angle: 0,
+    arcWidth: BREACH_ARC_WIDTH,
+    telegraphTimer: 0,
+    activeTimer: 0,
+    wave: 0,
+  };
 
   // Configuration / meta inputs
   public strain: StrainConfig = getStrain(1);
@@ -400,12 +471,22 @@ export class Simulation {
   public researchLevels: Partial<Record<ResearchId, number>> = {};
   public responseLevels: Partial<Record<ResponseId, number>> = {};
   public equippedMutagens: EquippedMutagenState[] = [];
+  public codexSnapshot: Partial<Record<PathogenType, PathogenCodexEntry>> = {};
+  public phenotype: CorePhenotypeId = 'macrophage';
+  public pressureIds: BiohazardPressureId[] = [];
   public activePerks: Partial<Record<PerkId, number>> = {};
   public perkOrder: PerkId[] = [];
   public pendingDrafts: PerkDraftOffer[] = [];
   public autoPickPerks = false;
-  public autonomicConfig: AutonomicConfig = { enabled: false, mode: 'pinned', pinnedStats: [] };
+  public autonomicConfig: AutonomicConfig = {
+    enabled: false,
+    mode: 'pinned',
+    pinnedStats: [],
+    strategy: 'cheapest',
+    atpReserve: 0,
+  };
   public targetingPriority: TargetingPriority = 'closest';
+  public targetPriorityQueue: TargetPriorityRule[] = ['phage', 'biofilm', 'closest'];
   public stats: ComputedStats;
   public previousHighestWave = 0;
   public unlockedStrainsCount = 1;
@@ -429,6 +510,8 @@ export class Simulation {
   private waveTargetCount = 15;
   private bossSpawnedForWave = 0;
   private viralBurstTriggeredForWave = 0;
+  private bloomSpawnedForWave = 0;
+  private breachTriggeredForWave = 0;
 
   public atp = 0;
   public atpSpent = 0;
@@ -446,7 +529,10 @@ export class Simulation {
   public integrity = 90;
   public shield = 0;
   public maxShield = 0;
+  private symbioticShieldMax = 0;
+  private overfillShieldMax = 0;
   public shieldHitFlash = 0;
+  public bloomOverchargeTimer = 0;
   public mitosisUsed = false;
   public mitosisInvulnTimer = 0;
   public mitosisFlash = 0;
@@ -514,9 +600,15 @@ export class Simulation {
   private fireCooldown = 0;
   private accumulator = 0;
   private nextEntityId = 1;
+  private nextBloomId = 1;
+  private nextDroneId = 1;
   private nextDraftId = 1;
   private autoPickTimer = 0;
   private autonomicTimer = 0;
+  private roundRobinIndex = 0;
+  private netCooldownTimer = 0;
+  private catalyticShaveUsedThisSec = 0;
+  private catalyticShaveResetTimer = 0;
   private dmgWindowAccum = 0;
   private dmgWindowTimer = 0;
   private inStep = false;
@@ -572,6 +664,17 @@ export class Simulation {
     this.floatingTexts.clear();
     this.beams.length = 0;
     this.pulseRings.length = 0;
+    this.blooms.length = 0;
+    this.hijackedDrones.length = 0;
+    this.netZones.length = 0;
+    this.breachCorridor = {
+      active: false,
+      angle: 0,
+      arcWidth: BREACH_ARC_WIDTH,
+      telegraphTimer: 0,
+      activeTimer: 0,
+      wave: 0,
+    };
     this.clearDeferredQueues();
     this.resetTelemetryInPlace();
 
@@ -581,7 +684,26 @@ export class Simulation {
     this.unlockedTraits = { ...opts.unlockedTraits };
     this.researchLevels = { ...(opts.researchLevels ?? {}) };
     this.responseLevels = { ...(opts.responseLevels ?? {}) };
+    this.codexSnapshot = opts.codex ? { ...opts.codex } : {};
     this.targetingPriority = opts.targetingPriority ?? 'closest';
+    this.targetPriorityQueue = sanitizeTargetQueue(opts.targetPriorityQueue);
+    const snap = opts.snapshot;
+    const rawPheno = snap && snap.strainId === opts.strainId ? (snap.phenotype ?? opts.phenotype) : opts.phenotype;
+    this.phenotype =
+      typeof rawPheno === 'string' && VALID_PHENOTYPE_IDS.has(rawPheno)
+        ? (rawPheno as CorePhenotypeId)
+        : 'macrophage';
+    const rawPressures =
+      snap && snap.strainId === opts.strainId && Array.isArray(snap.pressureModifiers)
+        ? snap.pressureModifiers
+        : (opts.pressureModifiers ?? []);
+    this.pressureIds =
+      this.strain.id === 5
+        ? rawPressures.filter(
+            (id, idx, arr): id is BiohazardPressureId =>
+              typeof id === 'string' && VALID_PRESSURE_IDS.has(id) && arr.indexOf(id) === idx,
+          )
+        : [];
     this.previousHighestWave = opts.previousHighestWave ?? 0;
     this.unlockedStrainsCount = opts.unlockedStrainsCount ?? 1;
     this.mutagenBayAlreadyUnlocked = Boolean(opts.mutagenBayAlreadyUnlocked);
@@ -601,6 +723,11 @@ export class Simulation {
     this.spawnAccumulator = 0;
     this.autoPickTimer = 0;
     this.autonomicTimer = 0;
+    this.roundRobinIndex = 0;
+    this.netCooldownTimer = 2.0;
+    this.catalyticShaveUsedThisSec = 0;
+    this.catalyticShaveResetTimer = 0;
+    this.bloomOverchargeTimer = 0;
     this.tCellFrenzyTimer = 0;
     this.dmgWindowAccum = 0;
     this.dmgWindowTimer = 0;
@@ -613,8 +740,9 @@ export class Simulation {
     this.screenShake = 0;
     this.adrenalineTimer = 0;
     this.viralBurstTriggeredForWave = 0;
+    this.bloomSpawnedForWave = 0;
+    this.breachTriggeredForWave = 0;
 
-    const snap = opts.snapshot;
     if (snap && snap.strainId === opts.strainId) {
       this.equippedMutagens = (snap.equippedMutagens ?? opts.equippedMutagens ?? []).map((m) => ({
         ...m,
@@ -784,7 +912,7 @@ export class Simulation {
       this.plasmidsFromBosses = 0;
       this.plasmidsFromMilestones = 0;
       this.integrity = this.stats.maxIntegrity;
-      this.shield = this.maxShield;
+      this.shield = this.symbioticShieldMax;
       this.mitosisUsed = false;
       this.runDuration = 0;
       this.realDuration = 0;
@@ -817,6 +945,9 @@ export class Simulation {
       researchLevels: this.researchLevels,
       equippedMutagens: this.equippedMutagens,
       activePerks: this.activePerks,
+      codex: this.codexSnapshot,
+      phenotype: this.phenotype,
+      pressureModifiers: this.pressureIds,
       adrenalineActive: this.adrenalineTimer > 0,
     });
 
@@ -833,10 +964,15 @@ export class Simulation {
       }
     }
 
-    this.maxShield =
+    this.symbioticShieldMax =
       this.stats.mutagens.symbioticShieldPct > 0
         ? this.stats.maxIntegrity * this.stats.mutagens.symbioticShieldPct
         : 0;
+    this.overfillShieldMax =
+      this.stats.mutagens.overfillShieldCapPct > 0
+        ? this.stats.maxIntegrity * this.stats.mutagens.overfillShieldCapPct
+        : 0;
+    this.maxShield = Math.max(this.symbioticShieldMax, this.overfillShieldMax);
     if (this.shield > this.maxShield) {
       this.shield = this.maxShield;
     }
@@ -846,6 +982,61 @@ export class Simulation {
     } else if (this.integrity > this.stats.maxIntegrity) {
       this.integrity = this.stats.maxIntegrity;
     }
+  }
+
+  public setTargetPriorityQueue(rules: TargetPriorityRule[]): void {
+    this.targetPriorityQueue = sanitizeTargetQueue(rules);
+  }
+
+  public getBiofilmAuraRadius(): number {
+    return BIOFILM_AURA_RADIUS * this.stats.pressure.biofilmRadiusMult;
+  }
+
+  public getOsmoticFireRateMult(): number {
+    const bonus = this.stats.mutagens.osmoticMaxFireRateBonus;
+    if (bonus <= 0 || this.stats.maxIntegrity <= 0) return 1;
+    const hpPct = Math.max(0, Math.min(1, this.integrity / this.stats.maxIntegrity));
+    const urgency = Math.max(0, Math.min(1, (1 - hpPct) / 0.75));
+    return 1 + urgency * bonus;
+  }
+
+  public getBossIncomingCountdown(): number {
+    if (this.wave % 10 === 9) {
+      const rem = WAVE_TOTAL_DURATION - this.waveElapsed;
+      if (rem > 0 && rem <= 3.0) {
+        return Math.min(3, rem);
+      }
+    }
+    if (this.wave % 10 === 0 && this.bossSpawnedForWave !== this.wave && this.waveElapsed < 0.8) {
+      return Math.max(0, 0.8 - this.waveElapsed);
+    }
+    return 0;
+  }
+
+  public getDpsToWaveHpRatio(): number {
+    const refHp = Math.max(1, getWaveBaseHp(this.wave, this.strain));
+    const estDps =
+      this.currentDps > 0
+        ? this.currentDps
+        : this.stats.cytotoxicity * this.stats.secretionRate;
+    return Math.max(0, estDps / refHp);
+  }
+
+  private applyHealWithOverfill(amount: number): number {
+    if (amount <= 0 || !Number.isFinite(amount)) return 0;
+    const missingHp = Math.max(0, this.stats.maxIntegrity - this.integrity);
+    const healedHp = Math.min(missingHp, amount);
+    if (healedHp > 0) {
+      this.integrity = Math.min(this.stats.maxIntegrity, this.integrity + healedHp);
+    }
+    const overflow = amount - healedHp;
+    if (overflow > 0 && this.overfillShieldMax > 0) {
+      this.shield = Math.min(this.overfillShieldMax, this.shield + overflow);
+      if (this.shield > this.maxShield) {
+        this.maxShield = this.shield;
+      }
+    }
+    return healedHp;
   }
 
   public setSpawnRadius(radius: number): void {
@@ -997,7 +1188,15 @@ export class Simulation {
       this.mitosisInvulnTimer = Math.max(0, this.mitosisInvulnTimer - dt);
       this.mitosisFlash = Math.max(0, this.mitosisFlash - dt * 1.4);
       this.tCellFrenzyTimer = Math.max(0, this.tCellFrenzyTimer - dt);
+      this.bloomOverchargeTimer = Math.max(0, this.bloomOverchargeTimer - dt);
       this.screenShake = Math.max(0, this.screenShake - dt * 22);
+
+      // Catalytic Pulse shave cap reset every 1.0s
+      this.catalyticShaveResetTimer += dt;
+      if (this.catalyticShaveResetTimer >= 1.0) {
+        this.catalyticShaveResetTimer = 0;
+        this.catalyticShaveUsedThisSec = 0;
+      }
 
       // Adrenaline timer
       if (this.adrenalineTimer > 0) {
@@ -1007,12 +1206,9 @@ export class Simulation {
         }
       }
 
-      // Regenerate membrane integrity
-      if (this.integrity < this.stats.maxIntegrity && this.stats.cellularRegen > 0) {
-        this.integrity = Math.min(
-          this.stats.maxIntegrity,
-          this.integrity + this.stats.cellularRegen * dt,
-        );
+      // Regenerate membrane integrity (overflow fills shield when Phagocytic Overfill is equipped)
+      if (this.stats.cellularRegen > 0) {
+        this.applyHealWithOverfill(this.stats.cellularRegen * dt);
       }
 
       // DPS tracker
@@ -1027,10 +1223,14 @@ export class Simulation {
       this.updateAutonomicReflex(dt);
       this.updatePerkAutoPick(dt);
       this.updateWave(dt);
+      this.updateBreachCorridor(dt);
+      this.updateBlooms(dt);
+      this.updateNetZones(dt);
       this.updateBiofilmAuras();
       this.updateImmuneResponses(dt);
       this.updateCoreCombat(dt);
       this.updateTCells(dt);
+      this.updateHijackedDrones(dt);
       this.updatePathogens(dt);
       if (this.ended) return;
       this.drainPendingCascades();
@@ -1081,6 +1281,9 @@ export class Simulation {
     if (this.autonomicTimer < AUTONOMIC_INTERVAL) return;
     this.autonomicTimer = 0;
 
+    const minKeep = Math.max(0, this.autonomicConfig.atpReserve ?? 0);
+    const strategy = this.autonomicConfig.strategy === 'roundRobin' ? 'roundRobin' : 'cheapest';
+
     for (let attempt = 0; attempt < MAX_AUTOBUYS_PER_TICK; attempt++) {
       let candidates: readonly StatId[];
       if (this.stats.autonomicCategoryUnlocked && this.autonomicConfig.mode !== 'pinned') {
@@ -1090,28 +1293,293 @@ export class Simulation {
       }
       if (candidates.length === 0) break;
 
-      let bestId: StatId | null = null;
-      let bestCost = Infinity;
-      for (let i = 0; i < candidates.length; i++) {
-        const id = candidates[i];
-        const def = STAT_MAP[id];
-        if (!def || !isStatUnlocked(def, this.unlockedTraits)) continue;
-        const totalLvl = getTotalLevel(id, this.genomeLevels, this.runLevels);
-        if (totalLvl >= def.maxLevel) continue;
-        const cost = getSingleCost(def, this.runLevels[id] ?? 0, 'atp');
-        if (!Number.isFinite(cost) || cost <= 0 || this.atp < cost) continue;
-        if (cost < bestCost) {
-          bestCost = cost;
-          bestId = id;
+      let chosenId: StatId | null = null;
+      if (strategy === 'roundRobin') {
+        const len = candidates.length;
+        for (let offset = 0; offset < len; offset++) {
+          const idx = (this.roundRobinIndex + offset) % len;
+          const id = candidates[idx];
+          const def = STAT_MAP[id];
+          if (!def || !isStatUnlocked(def, this.unlockedTraits)) continue;
+          const totalLvl = getTotalLevel(id, this.genomeLevels, this.runLevels);
+          if (totalLvl >= def.maxLevel) continue;
+          const cost = getSingleCost(def, this.runLevels[id] ?? 0, 'atp');
+          if (!Number.isFinite(cost) || cost <= 0 || this.atp < cost || this.atp - cost < minKeep) {
+            continue;
+          }
+          chosenId = id;
+          this.roundRobinIndex = (idx + 1) % len;
+          break;
+        }
+      } else {
+        let bestCost = Infinity;
+        for (let i = 0; i < candidates.length; i++) {
+          const id = candidates[i];
+          const def = STAT_MAP[id];
+          if (!def || !isStatUnlocked(def, this.unlockedTraits)) continue;
+          const totalLvl = getTotalLevel(id, this.genomeLevels, this.runLevels);
+          if (totalLvl >= def.maxLevel) continue;
+          const cost = getSingleCost(def, this.runLevels[id] ?? 0, 'atp');
+          if (!Number.isFinite(cost) || cost <= 0 || this.atp < cost || this.atp - cost < minKeep) {
+            continue;
+          }
+          if (cost < bestCost) {
+            bestCost = cost;
+            chosenId = id;
+          }
         }
       }
 
-      if (bestId === null) break;
-      const bought = this.purchaseRunUpgrade(bestId, 1);
+      if (chosenId === null) break;
+      const bought = this.purchaseRunUpgrade(chosenId, 1);
       if (bought > 0) {
-        this.callbacks.onAutoBuy?.(bestId);
+        this.callbacks.onAutoBuy?.(chosenId);
       } else {
         break;
+      }
+    }
+  }
+
+  public spawnNutrientBloom(
+    forcedKind?: NutrientBloomEntity['kind'],
+    forcedX?: number,
+    forcedY?: number,
+  ): NutrientBloomEntity | null {
+    if (this.blooms.length >= BLOOM_MAX_ACTIVE) return null;
+    const minR = CORE_RADIUS + 46;
+    const maxR = Math.max(minR + 10, Math.min(this.stats.detectionRange - 16, 175));
+    const ang = this.nextRandom() * Math.PI * 2;
+    const dist = minR + this.nextRandom() * (maxR - minR);
+    let kind: NutrientBloomEntity['kind'] = 'atp';
+    if (forcedKind) {
+      kind = forcedKind;
+    } else {
+      const r = this.nextRandom();
+      kind = r < 0.45 ? 'atp' : r < 0.8 ? 'dna' : 'overcharge';
+    }
+    const bloom: NutrientBloomEntity = {
+      id: this.nextBloomId++,
+      x: forcedX !== undefined && Number.isFinite(forcedX) ? forcedX : Math.cos(ang) * dist,
+      y: forcedY !== undefined && Number.isFinite(forcedY) ? forcedY : Math.sin(ang) * dist,
+      vx: (this.nextRandom() - 0.5) * 14,
+      vy: (this.nextRandom() - 0.5) * 14,
+      radius: BLOOM_RADIUS,
+      life: BLOOM_MAX_LIFE,
+      maxLife: BLOOM_MAX_LIFE,
+      kind,
+      pulsePhase: this.nextRandom() * Math.PI * 2,
+    };
+    this.blooms.push(bloom);
+    return bloom;
+  }
+
+  private collectBloomAtIndex(idx: number): void {
+    const bloom = this.blooms[idx];
+    if (!bloom) return;
+    this.blooms.splice(idx, 1);
+
+    let rewardLabel = '';
+    let color = '#f5c249';
+    if (bloom.kind === 'atp') {
+      const gain = Math.max(
+        5,
+        Math.round(getWaveBaseAtpReward(this.wave, this.strain) * 0.55 * this.stats.perks.atpMult),
+      );
+      this.atp = addFiniteClamped(this.atp, gain);
+      this.atpEarned = addFiniteClamped(this.atpEarned, gain);
+      rewardLabel = `+${gain} ⚡`;
+      color = '#f5c249';
+    } else if (bloom.kind === 'dna') {
+      const gain = Math.max(
+        2,
+        Math.round(getWaveBaseDnaReward(this.wave, this.strain) * 0.65 * this.stats.globalDnaMult),
+      );
+      this.dnaEarned = addFiniteClamped(this.dnaEarned, gain);
+      this.dnaFromWaves = addFiniteClamped(this.dnaFromWaves, gain);
+      rewardLabel = `+${gain} 🧬`;
+      color = '#5ee6a8';
+    } else {
+      this.bloomOverchargeTimer = BLOOM_OVERCHARGE_DURATION;
+      rewardLabel = 'OVERCHARGE +30%';
+      color = '#6ee7ff';
+    }
+
+    this.spawnPulseRing(bloom.x, bloom.y, 4, 34, color, 2.5, 0.42);
+    this.spawnBurst(bloom.x, bloom.y, color, this.reducedParticles ? 4 : 9, 'spark');
+    this.spawnFloatingText(bloom.x, bloom.y - 10, rewardLabel, color, true);
+    this.callbacks.onBloomCollected?.(bloom, rewardLabel);
+    this.callbacks.onStateChanged?.();
+  }
+
+  public tryCollectBloomAt(worldX: number, worldY: number): boolean {
+    if (!this.running || this.paused || this.ended) return false;
+    if (!Number.isFinite(worldX) || !Number.isFinite(worldY)) return false;
+    for (let i = this.blooms.length - 1; i >= 0; i--) {
+      const b = this.blooms[i];
+      const hitR = b.radius + 18;
+      const dx = worldX - b.x;
+      const dy = worldY - b.y;
+      if (dx * dx + dy * dy <= hitR * hitR) {
+        this.collectBloomAtIndex(i);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private updateBlooms(dt: number): void {
+    const minR = CORE_RADIUS + 34;
+    const maxR = Math.max(minR + 12, Math.min(this.stats.detectionRange + 12, 195));
+    for (let i = this.blooms.length - 1; i >= 0; i--) {
+      const b = this.blooms[i];
+      b.life -= dt;
+      if (b.life <= 0) {
+        this.blooms.splice(i, 1);
+        continue;
+      }
+      b.pulsePhase += dt * 3.4;
+      b.x += b.vx * dt;
+      b.y += b.vy * dt;
+      const d = Math.hypot(b.x, b.y) || 0.001;
+      if (d < minR) {
+        const nx = b.x / d;
+        const ny = b.y / d;
+        b.x = nx * minR;
+        b.y = ny * minR;
+        b.vx = Math.abs(b.vx) * (nx >= 0 ? 1 : -1);
+        b.vy = Math.abs(b.vy) * (ny >= 0 ? 1 : -1);
+      } else if (d > maxR) {
+        const nx = b.x / d;
+        const ny = b.y / d;
+        b.x = nx * maxR;
+        b.y = ny * maxR;
+        b.vx = -nx * Math.abs(b.vx || 8);
+        b.vy = -ny * Math.abs(b.vy || 8);
+      }
+    }
+  }
+
+  private updateBreachCorridor(dt: number): void {
+    if (!this.breachCorridor.active) return;
+    if (this.breachCorridor.telegraphTimer > 0) {
+      this.breachCorridor.telegraphTimer = Math.max(0, this.breachCorridor.telegraphTimer - dt);
+      return;
+    }
+    this.breachCorridor.activeTimer = Math.max(0, this.breachCorridor.activeTimer - dt);
+    if (this.breachCorridor.activeTimer <= 0) {
+      this.breachCorridor.active = false;
+    }
+  }
+
+  private updateNetZones(dt: number): void {
+    for (let i = this.netZones.length - 1; i >= 0; i--) {
+      this.netZones[i].life -= dt;
+      if (this.netZones[i].life <= 0) {
+        this.netZones.splice(i, 1);
+      }
+    }
+
+    const netCd = CORE_PHENOTYPE_MAP[this.phenotype].netCooldown;
+    if (netCd <= 0) return;
+    this.netCooldownTimer = Math.max(0, this.netCooldownTimer - dt);
+    if (this.netCooldownTimer > 0) return;
+
+    const range = this.stats.detectionRange + 20;
+    const rangeSq = range * range;
+    let bestTarget: PathogenEntity | null = null;
+    let bestCount = 0;
+    const clusterRSq = NET_ZONE_RADIUS * NET_ZONE_RADIUS;
+    const list = this.pathogens.active;
+    for (let i = 0; i < list.length; i++) {
+      const a = list[i];
+      if (!a || a.x * a.x + a.y * a.y > rangeSq) continue;
+      let count = 1;
+      for (let j = 0; j < list.length; j++) {
+        if (i === j) continue;
+        const b = list[j];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        if (dx * dx + dy * dy <= clusterRSq) count++;
+      }
+      if (count > bestCount) {
+        bestCount = count;
+        bestTarget = a;
+      }
+    }
+    if (!bestTarget) return;
+
+    this.netZones.push({
+      x: bestTarget.x,
+      y: bestTarget.y,
+      radius: NET_ZONE_RADIUS,
+      life: NET_ZONE_DURATION,
+      maxLife: NET_ZONE_DURATION,
+      slowFactor: NET_ZONE_SLOW,
+    });
+    this.netCooldownTimer = netCd;
+    this.spawnPulseRing(bestTarget.x, bestTarget.y, 8, NET_ZONE_RADIUS, '#6ee7ff', 2.0, 0.45);
+  }
+
+  private updateHijackedDrones(dt: number): void {
+    for (let i = this.hijackedDrones.length - 1; i >= 0; i--) {
+      const drone = this.hijackedDrones[i];
+      drone.life -= dt;
+      if (drone.life <= 0) {
+        this.hijackedDrones.splice(i, 1);
+        continue;
+      }
+
+      let targetIdx = -1;
+      let bestD2 = Infinity;
+      const list = this.pathogens.active;
+      for (let j = 0; j < list.length; j++) {
+        const p = list[j];
+        const dx = p.x - drone.x;
+        const dy = p.y - drone.y;
+        const d2 = dx * dx + dy * dy;
+        if (p.id === drone.targetId) {
+          targetIdx = j;
+          break;
+        }
+        if (d2 < bestD2) {
+          bestD2 = d2;
+          targetIdx = j;
+        }
+      }
+
+      if (targetIdx >= 0) {
+        const target = list[targetIdx];
+        drone.targetId = target.id;
+        const dx = target.x - drone.x;
+        const dy = target.y - drone.y;
+        const dist = Math.hypot(dx, dy) || 1;
+        drone.vx = (dx / dist) * HIJACKED_DRONE_SPEED;
+        drone.vy = (dy / dist) * HIJACKED_DRONE_SPEED;
+        drone.x += drone.vx * dt;
+        drone.y += drone.vy * dt;
+
+        const hitR = target.radius + 7;
+        if (dist <= hitR) {
+          const hitX = target.x;
+          const hitY = target.y;
+          this.hijackedDrones.splice(i, 1);
+          this.spawnBurst(hitX, hitY, '#5ee6a8', this.reducedParticles ? 3 : 6, 'spark');
+          this.damagePathogen(
+            targetIdx,
+            drone.damage,
+            false,
+            hitX,
+            hitY,
+            '#5ee6a8',
+            false,
+            false,
+            'antibody',
+          );
+          if (this.ended) return;
+        }
+      } else {
+        drone.x += drone.vx * dt * 0.4;
+        drone.y += drone.vy * dt * 0.4;
       }
     }
   }
@@ -1127,7 +1595,9 @@ export class Simulation {
     }
     if (!hasBiofilm) return;
 
-    const rSq = BIOFILM_AURA_RADIUS * BIOFILM_AURA_RADIUS;
+    const effRadius = this.getBiofilmAuraRadius();
+    const rSq = effRadius * effRadius;
+    const effDr = Math.min(0.8, BIOFILM_AURA_DR + this.stats.pressure.biofilmDrAdd);
     for (let i = 0; i < len; i++) {
       const b = list[i];
       if (b.type !== 'biofilm') continue;
@@ -1136,11 +1606,11 @@ export class Simulation {
       for (let j = 0; j < len; j++) {
         if (i === j) continue;
         const other = list[j];
-        if ((other.auraDr ?? 0) >= BIOFILM_AURA_DR) continue;
+        if ((other.auraDr ?? 0) >= effDr) continue;
         const dx = other.x - bx;
         const dy = other.y - by;
         if (dx * dx + dy * dy <= rSq) {
-          other.auraDr = BIOFILM_AURA_DR;
+          other.auraDr = effDr;
         }
       }
     }
@@ -1281,6 +1751,37 @@ export class Simulation {
       this.spawnPulseRing(0, 0, 26, 210, '#ff4769', 3.5, 0.75);
     }
 
+    // Dynamic Nutrient Bloom every 3 waves (W3+)
+    if (
+      this.wave >= 3 &&
+      this.wave % 3 === 0 &&
+      this.bloomSpawnedForWave !== this.wave &&
+      this.waveElapsed >= 2.0
+    ) {
+      this.bloomSpawnedForWave = this.wave;
+      this.spawnNutrientBloom();
+    }
+
+    // Breach Corridor telegraphed surge every 4 non-boss waves (W4+)
+    if (
+      this.wave >= 4 &&
+      this.wave % 4 === 0 &&
+      this.wave % 10 !== 0 &&
+      this.breachTriggeredForWave !== this.wave &&
+      this.waveElapsed >= 1.5
+    ) {
+      this.breachTriggeredForWave = this.wave;
+      this.breachCorridor = {
+        active: true,
+        angle: this.nextRandom() * Math.PI * 2,
+        arcWidth: BREACH_ARC_WIDTH,
+        telegraphTimer: BREACH_TELEGRAPH_DURATION,
+        activeTimer: BREACH_ACTIVE_DURATION,
+        wave: this.wave,
+      };
+      this.callbacks.onBreachCorridor?.(this.wave);
+    }
+
     // Strain environmental viral burst (Strains III & V)
     const burstMin = this.strain.environment.viralBurstWaveMin;
     const burstCount = this.strain.environment.viralBurstCount ?? 0;
@@ -1411,7 +1912,16 @@ export class Simulation {
     if (!p) return;
 
     const cfg = PATHOGEN_CONFIGS[type];
-    const angle = this.nextRandom() * Math.PI * 2;
+    let angle = this.nextRandom() * Math.PI * 2;
+    if (
+      type !== 'superbug' &&
+      this.breachCorridor.active &&
+      this.breachCorridor.telegraphTimer <= 0 &&
+      this.breachCorridor.activeTimer > 0 &&
+      this.nextRandom() < 0.65
+    ) {
+      angle = this.breachCorridor.angle + (this.nextRandom() - 0.5) * this.breachCorridor.arcWidth;
+    }
     const dist = this.spawnRadius + (type === 'superbug' ? 16 : this.nextRandom() * 22);
     const baseHp = getWaveBaseHp(this.wave, this.strain);
     const baseDmg = getWaveBaseDmg(this.wave, this.strain);
@@ -1459,7 +1969,8 @@ export class Simulation {
       Math.round(
         getWaveSpawnCount(wave) *
           this.stats.mutagens.spawnRateMult *
-          this.stats.perks.spawnRateMult,
+          this.stats.perks.spawnRateMult *
+          this.stats.pressure.spawnRateMult,
       ),
     );
   }
@@ -1499,7 +2010,11 @@ export class Simulation {
       const mKey = `${this.strain.id}:${finishedWave}`;
       if (!this.claimedMilestones.has(mKey)) {
         this.claimedMilestones.add(mKey);
-        milestonePlasmids = getMilestonePlasmidReward(this.strain.id, finishedWave);
+        const baseMilestone = getMilestonePlasmidReward(this.strain.id, finishedWave);
+        milestonePlasmids =
+          baseMilestone > 0
+            ? Math.max(1, Math.round(baseMilestone * this.stats.pressure.plasmidMult))
+            : 0;
         this.plasmidsFromMilestones = addFiniteClamped(
           this.plasmidsFromMilestones,
           milestonePlasmids,
@@ -1539,9 +2054,9 @@ export class Simulation {
       }
     }
 
-    // Symbiotic Shield regenerates every 3 waves
-    if (this.maxShield > 0 && finishedWave % 3 === 0) {
-      this.shield = this.maxShield;
+    // Symbiotic Shield regenerates every 3 waves (only up to symbioticShieldMax)
+    if (this.symbioticShieldMax > 0 && finishedWave % 3 === 0) {
+      this.shield = Math.max(this.shield, this.symbioticShieldMax);
       this.spawnPulseRing(0, 0, CORE_RADIUS, CORE_RADIUS + 34, '#5ee6a8', 2.8, 0.6);
       this.spawnFloatingText(0, -CORE_RADIUS - 14, 'SHIELD UP', '#5ee6a8', false);
     }
@@ -1612,40 +2127,79 @@ export class Simulation {
       this.fireAntibody(targets[i]);
     }
 
-    const phageMult = getPhageSecretionMult(this.getLatchedPhageCount());
+    const phageMult = getPhageSecretionMult(
+      this.getLatchedPhageCount(),
+      this.stats.memory.phageResist,
+    );
+    const osmoticMult = this.getOsmoticFireRateMult();
     this.coreRecoil = 1;
-    this.fireCooldown = 1 / Math.max(0.2, this.stats.secretionRate * phageMult);
+    this.fireCooldown = 1 / Math.max(0.2, this.stats.secretionRate * phageMult * osmoticMult);
     this.callbacks.onShoot?.(isMultishot && shotCount > 1);
+  }
+
+  private getMatrixRuleMatch(p: PathogenEntity, rule: TargetPriorityRule, d2: number): { matched: boolean; tieBreak: number } {
+    switch (rule) {
+      case 'boss':
+        return { matched: p.type === 'superbug', tieBreak: d2 };
+      case 'phage':
+        return { matched: p.type === 'phage', tieBreak: d2 };
+      case 'amoeba':
+        return { matched: p.type === 'amoeba', tieBreak: d2 };
+      case 'biofilm':
+        return { matched: p.type === 'biofilm', tieBreak: d2 };
+      case 'highestHp':
+        return { matched: true, tieBreak: -p.hp };
+      case 'fastest':
+        return { matched: true, tieBreak: -p.speed };
+      case 'closest':
+      default:
+        return { matched: true, tieBreak: d2 };
+    }
   }
 
   private findTargetsInRange(range: number): PathogenEntity[] {
     const r2 = range * range;
-    const candidates: Array<{ entity: PathogenEntity; score: number }> = [];
+    const useMatrix = this.stats.targetMatrixUnlocked && this.targetPriorityQueue.length > 0;
+    const candidates: Array<{ entity: PathogenEntity; rank: number; score: number }> = [];
 
     for (let i = 0; i < this.pathogens.active.length; i++) {
       const p = this.pathogens.active[i];
       const d2 = p.x * p.x + p.y * p.y;
       if (d2 > (range + p.radius) * (range + p.radius) && d2 > r2) continue;
-      let score = d2;
-      switch (this.targetingPriority) {
-        case 'highestHp':
-          score = -p.hp;
-          break;
-        case 'fastest':
-          score = -p.speed;
-          break;
-        case 'bossFirst':
-          score = p.type === 'superbug' ? -1e18 + d2 : d2;
-          break;
-        case 'closest':
-        default:
-          score = d2;
-          break;
+      if (useMatrix) {
+        let rank = this.targetPriorityQueue.length;
+        let tieBreak = d2;
+        for (let rIdx = 0; rIdx < this.targetPriorityQueue.length; rIdx++) {
+          const m = this.getMatrixRuleMatch(p, this.targetPriorityQueue[rIdx], d2);
+          if (m.matched) {
+            rank = rIdx;
+            tieBreak = m.tieBreak;
+            break;
+          }
+        }
+        candidates.push({ entity: p, rank, score: tieBreak });
+      } else {
+        let score = d2;
+        switch (this.targetingPriority) {
+          case 'highestHp':
+            score = -p.hp;
+            break;
+          case 'fastest':
+            score = -p.speed;
+            break;
+          case 'bossFirst':
+            score = p.type === 'superbug' ? -1e18 + d2 : d2;
+            break;
+          case 'closest':
+          default:
+            score = d2;
+            break;
+        }
+        candidates.push({ entity: p, rank: 0, score });
       }
-      candidates.push({ entity: p, score });
     }
 
-    candidates.sort((a, b) => a.score - b.score);
+    candidates.sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : a.score - b.score));
     return candidates.map((c) => c.entity);
   }
 
@@ -1660,7 +2214,8 @@ export class Simulation {
     const ny = dy / dist;
 
     const isCrit = this.nextRandom() * 100 < this.stats.critChance;
-    const dmg = this.stats.cytotoxicity * (isCrit ? this.stats.critMultiplier : 1);
+    const overchargeMult = this.bloomOverchargeTimer > 0 ? BLOOM_OVERCHARGE_DMG_MULT : 1;
+    const dmg = this.stats.cytotoxicity * overchargeMult * (isCrit ? this.stats.critMultiplier : 1);
     const willBounce =
       this.unlockedTraits.bounce &&
       this.stats.bounceCount > 0 &&
@@ -1682,6 +2237,7 @@ export class Simulation {
     proj.hitIds.length = 0;
     proj.bounceDepth = 0;
     proj.sourceType = undefined;
+    proj.pierceLeft = CORE_PHENOTYPE_MAP[this.phenotype].pierce;
 
     if (isCrit) {
       this.callbacks.onCrit?.();
@@ -1751,6 +2307,15 @@ export class Simulation {
           }
         }
       }
+      for (let bi = this.blooms.length - 1; bi >= 0; bi--) {
+        const b = this.blooms[bi];
+        const hitR = b.radius + 11;
+        const bdx = b.x - tx;
+        const bdy = b.y - ty;
+        if (bdx * bdx + bdy * bdy <= hitR * hitR) {
+          this.collectBloomAtIndex(bi);
+        }
+      }
     }
   }
 
@@ -1771,12 +2336,27 @@ export class Simulation {
     return this.waveSpawnedCount;
   }
 
+  private getNetZoneSlowAt(p: PathogenEntity): number {
+    let slowMult = 1;
+    for (let i = 0; i < this.netZones.length; i++) {
+      const z = this.netZones[i];
+      const reach = z.radius + p.radius;
+      const dx = p.x - z.x;
+      const dy = p.y - z.y;
+      if (dx * dx + dy * dy <= reach * reach) {
+        slowMult *= 1 - z.slowFactor;
+      }
+    }
+    return slowMult;
+  }
+
   private isPathogenSlowed(p: PathogenEntity): boolean {
     if (p.slowTimer > 0) return true;
     if (this.stats.mutagens.cryoSlowFactor > 0) {
       const r = this.stats.detectionRange;
       if (p.x * p.x + p.y * p.y <= r * r) return true;
     }
+    if (this.netZones.length > 0 && this.getNetZoneSlowAt(p) < 1) return true;
     return false;
   }
 
@@ -1825,7 +2405,8 @@ export class Simulation {
   }
 
   private updatePathogens(dt: number): void {
-    const enemySpeedMult = this.stats.perks.enemySpeedMult;
+    const enemySpeedMult =
+      this.stats.perks.enemySpeedMult * this.stats.pressure.enemySpeedMult;
     for (let i = this.pathogens.active.length - 1; i >= 0; i--) {
       if (i >= this.pathogens.active.length) {
         i = this.pathogens.active.length;
@@ -1903,6 +2484,9 @@ export class Simulation {
       if (this.stats.mutagens.cryoSlowFactor > 0 && dist <= this.stats.detectionRange) {
         slowFactor *= 1 - this.stats.mutagens.cryoSlowFactor;
       }
+      if (this.netZones.length > 0) {
+        slowFactor *= this.getNetZoneSlowAt(p);
+      }
       if (p.type === 'superbug' && (p.bossTelegraphTimer ?? 0) > 0) {
         slowFactor *= 0.35;
       }
@@ -1931,7 +2515,8 @@ export class Simulation {
         p.vx = 0;
         p.vy = 0;
         if (this.shield > 0 && this.mitosisInvulnTimer <= 0) {
-          const drainPerSec = Math.max(p.damage * 0.65, this.maxShield * 0.04);
+          const baseDrain = Math.max(p.damage * 0.65, this.maxShield * 0.04);
+          const drainPerSec = baseDrain * Math.max(0, 1 - this.stats.memory.phageResist);
           const drained = Math.min(this.shield, drainPerSec * dt);
           if (drained > 0) {
             this.shield = Math.max(0, this.shield - drained);
@@ -2112,11 +2697,11 @@ export class Simulation {
         }
       }
 
-      // Apply Phagocytosis lifesteal
+      // Apply Phagocytosis lifesteal (overfill charges shield when Phagocytic Overfill equipped)
       if (this.unlockedTraits.phagocytosis && this.stats.phagocytosis > 0) {
         const heal = hitDamage * (this.stats.phagocytosis / 100);
-        if (heal > 0 && this.integrity < this.stats.maxIntegrity) {
-          this.integrity = Math.min(this.stats.maxIntegrity, this.integrity + heal);
+        if (heal > 0 && (this.integrity < this.stats.maxIntegrity || this.overfillShieldMax > 0)) {
+          this.applyHealWithOverfill(heal);
           if (!this.reducedParticles && this.nextRandom() < 0.35) {
             this.spawnSingleParticle(
               hitX,
@@ -2167,6 +2752,13 @@ export class Simulation {
         }
       }
 
+      // NK Cell pierce: keep flying straight through target before consuming bounces/releasing
+      if ((pr.pierceLeft ?? 0) > 0) {
+        pr.hitIds.push(hitId);
+        pr.pierceLeft = (pr.pierceLeft ?? 1) - 1;
+        continue;
+      }
+
       // Chain-Bind bounce logic (+ Chain Vampirism heal & audio hop callback)
       if (pr.bouncesLeft > 0) {
         pr.hitIds.push(hitId);
@@ -2197,9 +2789,12 @@ export class Simulation {
           if (!killed) {
             pr.damage *= 0.9;
           }
-          if (this.stats.perks.chainVampirism && this.integrity < this.stats.maxIntegrity) {
+          if (
+            this.stats.perks.chainVampirism &&
+            (this.integrity < this.stats.maxIntegrity || this.overfillShieldMax > 0)
+          ) {
             const vampHeal = Math.max(1, this.stats.maxIntegrity * 0.012);
-            this.integrity = Math.min(this.stats.maxIntegrity, this.integrity + vampHeal);
+            this.applyHealWithOverfill(vampHeal);
             if (!this.reducedParticles) {
               this.spawnSingleParticle(
                 hitX,
@@ -2441,12 +3036,18 @@ export class Simulation {
       this.spawnPulseRing(s.x, s.y, 4, 24, '#f5c249', 1.8, 0.28);
       this.spawnBurst(s.x, s.y, '#f5c249', this.reducedParticles ? 3 : 6, 'spark');
 
-      for (let side = 0; side < 2; side++) {
+      const splitCount = Math.max(2, this.stats.pressure.coccusSplitCount);
+      for (let side = 0; side < splitCount; side++) {
         const d = this.pathogens.acquire();
         if (!d) return;
-        const sign = side === 0 ? -1 : 1;
-        let dx = s.x + tx * sign * offset;
-        let dy = s.y + ty * sign * offset;
+        const spreadIdx = splitCount === 2 ? (side === 0 ? -1 : 1) : side - 1;
+        const fanAngle = spreadIdx * (splitCount === 2 ? 0 : Math.PI * 0.34);
+        const cosF = Math.cos(fanAngle);
+        const sinF = Math.sin(fanAngle);
+        const dirX = splitCount === 2 ? tx * spreadIdx : tx * cosF + ux * sinF;
+        const dirY = splitCount === 2 ? ty * spreadIdx : ty * cosF + uy * sinF;
+        let dx = s.x + dirX * offset;
+        let dy = s.y + dirY * offset;
         const dDist = Math.hypot(dx, dy) || 0.001;
         if (dDist < minDist) {
           dx = (dx / dDist) * minDist;
@@ -2463,8 +3064,8 @@ export class Simulation {
         d.y = dy;
         d.vx = 0;
         d.vy = 0;
-        d.knockVx = tx * sign * 32;
-        d.knockVy = ty * sign * 32;
+        d.knockVx = dirX * 32;
+        d.knockVy = dirY * 32;
         d.radius = dRadius;
         d.maxHp = Math.max(1, s.parentMaxHp * 0.36);
         d.hp = d.maxHp;
@@ -2573,9 +3174,22 @@ export class Simulation {
     if (!p || amount <= 0 || !Number.isFinite(amount)) return false;
 
     const resolvedSource: DamageSource = source ?? (isCrit ? 'crit' : 'antibody');
-    const auraDr = p.auraDr ?? 0;
-    const bossArmorDr = p.type === 'superbug' && (p.bossArmorTimer ?? 0) > 0 ? BOSS_ARMOR_DR : 0;
-    const effectiveAmount = amount * (1 - auraDr) * (1 - bossArmorDr);
+    const mem = this.stats.memory;
+    const speciesMult =
+      p.type === 'virus'
+        ? mem.virusDmgMult
+        : p.type === 'spore'
+          ? mem.sporeDmgMult
+          : p.type === 'superbug'
+            ? mem.superbugDmgMult
+            : 1;
+    const phenoBypass = CORE_PHENOTYPE_MAP[this.phenotype].armorBypass;
+    const rawAuraDr = p.auraDr ?? 0;
+    const effAuraDr =
+      rawAuraDr * Math.max(0, 1 - mem.biofilmPenetration) * Math.max(0, 1 - phenoBypass);
+    const rawBossDr = p.type === 'superbug' && (p.bossArmorTimer ?? 0) > 0 ? BOSS_ARMOR_DR : 0;
+    const effBossDr = rawBossDr * Math.max(0, 1 - phenoBypass);
+    const effectiveAmount = amount * speciesMult * (1 - effAuraDr) * (1 - effBossDr);
     if (effectiveAmount <= 0) return false;
 
     const prevHp = Math.max(0, p.hp);
@@ -2616,6 +3230,25 @@ export class Simulation {
         const ky = p.y;
         const burstDmg = cascadePct > 0 ? effectiveAmount * cascadePct : 0;
         const shouldSuppressSplit = isCrit || suppressSplit || isFeverBurn;
+
+        // Catalytic Pulse: crit kills shave active Response cooldowns (capped per second)
+        if (
+          isCrit &&
+          this.stats.mutagens.catalyticCdShaveSec > 0 &&
+          this.catalyticShaveUsedThisSec < CATALYTIC_SHAVE_CAP_PER_SEC
+        ) {
+          const shave = Math.min(
+            this.stats.mutagens.catalyticCdShaveSec,
+            CATALYTIC_SHAVE_CAP_PER_SEC - this.catalyticShaveUsedThisSec,
+          );
+          this.catalyticShaveUsedThisSec += shave;
+          const rids: ResponseId[] = ['feverPulse', 'cytokineStorm', 'adrenalineSurge'];
+          for (const rid of rids) {
+            if ((this.responseLevels[rid] ?? 0) > 0 && (this.responseCooldowns[rid] ?? 0) > 0) {
+              this.responseCooldowns[rid] = Math.max(0, this.responseCooldowns[rid] - shave);
+            }
+          }
+        }
 
         this.killPathogen(index, false, shouldSuppressSplit);
 
@@ -2692,6 +3325,7 @@ export class Simulation {
     const type = p.type;
     const isBoss = type === 'superbug';
     const resourceMult = this.stats.mutagens.killResourceMult;
+    const speciesDnaMult = type === 'bacillus' ? this.stats.memory.bacillusDnaMult : 1;
     const atpGain =
       p.atpReward *
       (1 + this.stats.atpPerKillBonus / 100) *
@@ -2701,7 +3335,8 @@ export class Simulation {
       p.dnaReward *
       (1 + this.stats.dnaPerKillBonus / 100) *
       this.stats.globalDnaMult *
-      resourceMult;
+      resourceMult *
+      speciesDnaMult;
 
     this.atp = addFiniteClamped(this.atp, atpGain);
     this.atpEarned = addFiniteClamped(this.atpEarned, atpGain);
@@ -2710,7 +3345,17 @@ export class Simulation {
     if (isBoss) {
       this.dnaFromBosses = addFiniteClamped(this.dnaFromBosses, dnaGain);
       this.bossKills++;
-      plasmidGain = getBossPlasmidReward(this.wave, this.strain.id);
+      const basePlasmids = getBossPlasmidReward(this.wave, this.strain.id);
+      plasmidGain =
+        basePlasmids > 0
+          ? Math.max(1, Math.round(basePlasmids * this.stats.pressure.plasmidMult))
+          : 0;
+      if (
+        this.stats.memory.superbugBonusPlasmidChance > 0 &&
+        this.nextRandom() < this.stats.memory.superbugBonusPlasmidChance
+      ) {
+        plasmidGain += 1;
+      }
       this.plasmidsFromBosses = addFiniteClamped(this.plasmidsFromBosses, plasmidGain);
       this.screenShake = Math.max(this.screenShake, 7);
     } else {
@@ -2720,12 +3365,16 @@ export class Simulation {
     this.telemetry.killsByPathogen[type] = (this.telemetry.killsByPathogen[type] ?? 0) + 1;
     this.recordPathogenSighting(type, this.wave);
 
-    // Enqueue Mitotic Coccus split if non-daughter and not suppressed
+    // Enqueue Mitotic Coccus split if non-daughter and not suppressed (including Immune Memory chance)
+    const memorySuppressed =
+      this.stats.memory.coccusFissionSuppressChance > 0 &&
+      this.nextRandom() < this.stats.memory.coccusFissionSuppressChance;
     if (
       type === 'coccus' &&
       !p.isDaughter &&
       !byTCell &&
       !suppressSplit &&
+      !memorySuppressed &&
       this.pendingSplitCount < this.pendingSplits.length
     ) {
       const slot = this.pendingSplits[this.pendingSplitCount++];
@@ -2737,6 +3386,26 @@ export class Simulation {
       slot.parentSpeed = p.speed;
       slot.parentAtpReward = p.atpReward;
       slot.parentDnaReward = p.dnaReward;
+    }
+
+    // Bacteriophage Hijack mutagen: spawn homing hunter drone on non-boss kill
+    if (
+      !isBoss &&
+      this.stats.mutagens.phageHijackChance > 0 &&
+      this.hijackedDrones.length < HIJACKED_DRONE_MAX &&
+      this.nextRandom() < this.stats.mutagens.phageHijackChance
+    ) {
+      this.hijackedDrones.push({
+        id: this.nextDroneId++,
+        x: p.x,
+        y: p.y,
+        vx: 0,
+        vy: 0,
+        damage: this.stats.cytotoxicity * this.stats.mutagens.phageHijackDmgMult,
+        life: HIJACKED_DRONE_LIFE,
+        maxLife: HIJACKED_DRONE_LIFE,
+        targetId: -1,
+      });
     }
 
     const burstColor = getPathogenBurstColor(type);
@@ -2766,8 +3435,14 @@ export class Simulation {
   ): 'ok' | 'mitosis' | 'ended' {
     if (this.ended) return 'ended';
     if (this.mitosisInvulnTimer > 0) return 'ok';
-    const afterPercent = rawDamage * (1 - this.stats.lipidBarrier / 100);
-    const mitigated = toNonNegFinite(Math.max(rawDamage * 0.08, afterPercent - this.stats.thickenedWall));
+    const adjustedRaw =
+      sourceType === 'amoeba' && this.stats.memory.amoebaDmgReduction > 0
+        ? rawDamage * Math.max(0, 1 - this.stats.memory.amoebaDmgReduction)
+        : rawDamage;
+    const afterPercent = adjustedRaw * (1 - this.stats.lipidBarrier / 100);
+    const mitigated = toNonNegFinite(
+      Math.max(adjustedRaw * 0.08, afterPercent - this.stats.thickenedWall),
+    );
     this.telemetry.damageTakenByPathogen[sourceType] = addFiniteClamped(
       this.telemetry.damageTakenByPathogen[sourceType],
       mitigated,
@@ -2919,6 +3594,9 @@ export class Simulation {
       activePerks: { ...this.activePerks },
       perkOrder: [...this.perkOrder],
       telemetry,
+      phenotype: this.phenotype,
+      pressureModifiers: [...this.pressureIds],
+      equippedMutagens: this.equippedMutagens.map((m) => ({ ...m })),
     };
     this.callbacks.onRunEnd?.(summary);
   }
@@ -3003,6 +3681,8 @@ export class Simulation {
         choices: [...o.choices],
       })),
       responseModes: { ...this.responseModes },
+      phenotype: this.phenotype,
+      pressureModifiers: [...this.pressureIds],
       telemetry: {
         damageDealt: { ...this.telemetry.damageDealt },
         damageTakenByPathogen: { ...this.telemetry.damageTakenByPathogen },

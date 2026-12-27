@@ -45,11 +45,12 @@ export const RESEARCH_DEFINITIONS: readonly ResearchDefinition[] = [
   {
     id: 'adaptiveTargeting',
     name: 'Adaptive Targeting',
-    shortDesc: 'Unlocks targeting priority cycling (Closest / Tough / Fast / Boss).',
-    maxLevel: 1,
+    shortDesc: 'Lv 1: Priority cycling (Closest/Tough/Fast/Boss). Lv 2: Custom top-3 Target Priority Matrix.',
+    maxLevel: 2,
     baseCostDna: 65,
-    growth: 1,
-    effectLabel: (lvl) => (lvl >= 1 ? 'Unlocked' : 'Closest Only'),
+    growth: 2.35,
+    effectLabel: (lvl) =>
+      lvl >= 2 ? 'Matrix Unlocked' : lvl === 1 ? 'Priority Cycling' : 'Closest Only',
   },
   {
     id: 'membraneReinforcement',
@@ -81,6 +82,24 @@ export const RESEARCH_DEFINITIONS: readonly ResearchDefinition[] = [
       if (lvl >= 3) return '3 Pins + Category Auto';
       return `${lvl} Pinned Stat${lvl > 1 ? 's' : ''}`;
     },
+  },
+  {
+    id: 'offlineIncubator',
+    name: 'Incubator Synthesis',
+    shortDesc: 'Increases offline idle DNA yield rate and maximum away duration cap.',
+    maxLevel: 5,
+    baseCostDna: 75,
+    growth: 1.9,
+    effectLabel: (lvl) => `Offline: ${20 + lvl * 5}% · Cap ${(4 + lvl * 1.5).toFixed(1)}h`,
+  },
+  {
+    id: 'autoReInoculate',
+    name: 'Auto-Re-Inoculate',
+    shortDesc: 'Automatically restart the current Strain after a 5s cancelable countdown on breach.',
+    maxLevel: 1,
+    baseCostDna: 160,
+    growth: 1,
+    effectLabel: (lvl) => (lvl >= 1 ? 'Auto-Restart Unlocked' : 'Manual Restart'),
   },
 ];
 

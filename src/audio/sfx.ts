@@ -21,11 +21,22 @@ function safeNow(): number {
   return Date.now();
 }
 
+export type AmbientMood = 'lab' | 'combat' | 'boss' | 'dimmed';
+
 export class SoundEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private compressor: DynamicsCompressorNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
+  private ambientGain: GainNode | null = null;
+  private ambientFilter: BiquadFilterNode | null = null;
+  private ambientOscA: OscillatorNode | null = null;
+  private ambientOscB: OscillatorNode | null = null;
+  private ambientLfo: OscillatorNode | null = null;
+  private ambientLfoGain: GainNode | null = null;
+  private ambientEnabled = false;
+  private ambientVolume = 0.25;
+  private ambientMood: AmbientMood = 'lab';
   private muted = false;
   private volume = 0.5;
   private readonly lastPlayed = new Map<string, number>();
@@ -38,6 +49,136 @@ export class SoundEngine {
     return this.volume;
   }
 
+  public isAmbientEnabled(): boolean {
+    return this.ambientEnabled;
+  }
+
+  public getAmbientVolume(): number {
+    return this.ambientVolume;
+  }
+
+  public setAmbientEnabled(enabled: boolean): void {
+    this.ambientEnabled = Boolean(enabled);
+    if (this.ambientEnabled && this.ctx && !this.ambientOscA) {
+      this.ensureAmbientNodes();
+    }
+    this.syncAmbientParams();
+  }
+
+  public setAmbientVolume(vol: number): void {
+    this.ambientVolume = Number.isNaN(vol) ? 0 : Math.max(0, Math.min(1, vol));
+    this.syncAmbientParams();
+  }
+
+  public setAmbientMood(mood: AmbientMood): void {
+    this.ambientMood = mood;
+    this.syncAmbientParams();
+  }
+
+  public dispose(): void {
+    for (const osc of [this.ambientOscA, this.ambientOscB, this.ambientLfo]) {
+      if (osc) {
+        try {
+          osc.stop();
+          osc.disconnect();
+        } catch {
+          // Ignore teardown errors on mock/closed contexts
+        }
+      }
+    }
+    for (const node of [this.ambientLfoGain, this.ambientFilter, this.ambientGain]) {
+      if (node) {
+        try {
+          node.disconnect();
+        } catch {
+          // Ignore teardown errors
+        }
+      }
+    }
+    this.ambientOscA = null;
+    this.ambientOscB = null;
+    this.ambientLfo = null;
+    this.ambientLfoGain = null;
+    this.ambientFilter = null;
+    this.ambientGain = null;
+  }
+
+  private ensureAmbientNodes(): void {
+    if (!this.ctx || !this.masterGain || this.ambientOscA) return;
+    try {
+      const ctx = this.ctx;
+      const t = Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0;
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = 180;
+      filter.Q.value = 1.4;
+
+      const ambientGain = ctx.createGain();
+      ambientGain.gain.value = 0;
+
+      const oscA = ctx.createOscillator();
+      oscA.type = 'sine';
+      oscA.frequency.value = 55;
+
+      const oscB = ctx.createOscillator();
+      oscB.type = 'triangle';
+      oscB.frequency.value = 82.5;
+
+      const oscBGain = ctx.createGain();
+      oscBGain.gain.value = 0.28;
+
+      const lfo = ctx.createOscillator();
+      lfo.type = 'sine';
+      lfo.frequency.value = 0.38; // synced to core breathing cadence
+      const lfoGain = ctx.createGain();
+      lfoGain.gain.value = 48;
+
+      lfo.connect(lfoGain);
+      lfoGain.connect(filter.frequency);
+      oscA.connect(filter);
+      oscB.connect(oscBGain);
+      oscBGain.connect(filter);
+      filter.connect(ambientGain);
+      ambientGain.connect(this.masterGain);
+
+      oscA.start(t);
+      oscB.start(t);
+      lfo.start(t);
+
+      this.ambientFilter = filter;
+      this.ambientGain = ambientGain;
+      this.ambientOscA = oscA;
+      this.ambientOscB = oscB;
+      this.ambientLfo = lfo;
+      this.ambientLfoGain = lfoGain;
+    } catch {
+      this.dispose();
+    }
+  }
+
+  private syncAmbientParams(): void {
+    if (!this.ctx || !this.ambientGain || !this.ambientFilter) return;
+    if (!Number.isFinite(this.ctx.currentTime)) return;
+    try {
+      const t = this.ctx.currentTime;
+      const active =
+        this.ambientEnabled && !this.muted && this.ambientMood !== 'dimmed' && this.ambientVolume > 0.005;
+      const moodScale =
+        this.ambientMood === 'boss' ? 1.0 : this.ambientMood === 'combat' ? 0.72 : 0.45;
+      const targetGain = active ? Math.min(0.18, this.ambientVolume * 0.18 * moodScale) : 0;
+      const targetCutoff =
+        this.ambientMood === 'boss' ? 360 : this.ambientMood === 'combat' ? 250 : 165;
+      this.ambientGain.gain.setTargetAtTime(targetGain, t, 0.22);
+      this.ambientFilter.frequency.setTargetAtTime(targetCutoff, t, 0.35);
+      if (this.ambientOscB) {
+        const targetPitchB = this.ambientMood === 'boss' ? 87.31 : 82.5;
+        this.ambientOscB.frequency.setTargetAtTime(targetPitchB, t, 0.4);
+      }
+    } catch {
+      // Ignore mock/closed context errors
+    }
+  }
+
   public setMuted(muted: boolean): void {
     this.muted = Boolean(muted);
     if (this.masterGain && this.ctx && Number.isFinite(this.ctx.currentTime)) {
@@ -47,6 +188,7 @@ export class SoundEngine {
         // Ignore mock/closed context errors
       }
     }
+    this.syncAmbientParams();
   }
 
   public setVolume(vol: number): void {
@@ -58,6 +200,7 @@ export class SoundEngine {
         // Ignore mock/closed context errors
       }
     }
+    this.syncAmbientParams();
   }
 
   public unlock(): void {
@@ -81,6 +224,10 @@ export class SoundEngine {
         this.compressor = compressor;
         this.masterGain = masterGain;
         this.noiseBuffer = this.createNoiseBuffer(ctx);
+        if (this.ambientEnabled) {
+          this.ensureAmbientNodes();
+        }
+        this.syncAmbientParams();
       } catch {
         this.ctx = null;
         this.compressor = null;
@@ -98,6 +245,10 @@ export class SoundEngine {
       } catch {
         // Ignore synchronous resume errors
       }
+    }
+    if (this.ambientEnabled && this.ctx && !this.ambientOscA) {
+      this.ensureAmbientNodes();
+      this.syncAmbientParams();
     }
   }
 
@@ -685,6 +836,30 @@ export class SoundEngine {
       sGain.connect(this.compressor!);
       shimmer.start(t + 0.09);
       shimmer.stop(t + 0.31);
+    } catch {
+      // Ignore audio errors
+    }
+  }
+
+  public playBloomCollect(): void {
+    if (!this.canPlay('bloomCollect', 90)) return;
+    try {
+      const ctx = this.ctx!;
+      const t = ctx.currentTime;
+      [659.25, 987.77, 1318.5].forEach((freq, idx) => {
+        const st = t + idx * 0.035;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, st);
+        osc.frequency.exponentialRampToValueAtTime(freq * 1.06, st + 0.14);
+        gain.gain.setValueAtTime(0.06, st);
+        gain.gain.exponentialRampToValueAtTime(0.0008, st + 0.18);
+        osc.connect(gain);
+        gain.connect(this.compressor!);
+        osc.start(st);
+        osc.stop(st + 0.19);
+      });
     } catch {
       // Ignore audio errors
     }

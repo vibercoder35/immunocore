@@ -51,6 +51,29 @@ export const SYMBIOTIC_SHIELD_PCT = [15, 22, 30, 37, 45] as const;
 export const MITOSIS_REVIVE_PCT = [50, 62, 75, 87, 100] as const;
 export const MITOSIS_INVULN_DURATION = 3.5;
 
+// New v4 Mutagens
+export const PHAGE_HIJACK_CHANCE_PCT = [8, 11, 14, 17, 20] as const;
+export const PHAGE_HIJACK_DMG_MULT = [1.4, 1.7, 2.0, 2.4, 2.8] as const;
+export const OVERFILL_SHIELD_CAP_PCT = [18, 25, 32, 40, 50] as const;
+export const CATALYTIC_CD_SHAVE_SEC = [0.4, 0.55, 0.7, 0.9, 1.1] as const;
+export const OSMOTIC_MAX_FIRE_RATE_PCT = [35, 48, 62, 78, 95] as const;
+
+export const MUTAGEN_MAX_OVERCLOCK = 20;
+
+export function getOverclockCost(currentTier: number): number {
+  const t =
+    typeof currentTier === 'number' && Number.isFinite(currentTier) && currentTier > 0
+      ? Math.floor(currentTier)
+      : 0;
+  return Math.round(35 * Math.pow(1.45, Math.min(MUTAGEN_MAX_OVERCLOCK, t)));
+}
+
+export function getOverclockMultiplier(tier: number): number {
+  if (typeof tier !== 'number' || !Number.isFinite(tier) || tier <= 0) return 1;
+  const safe = Math.min(MUTAGEN_MAX_OVERCLOCK, Math.floor(tier));
+  return 1 + Math.min(0.65, 0.14 * Math.log1p(safe));
+}
+
 export const MUTAGEN_DEFINITIONS: readonly MutagenDefinition[] = [
   {
     id: 'hyperProliferation',
@@ -172,6 +195,66 @@ export const MUTAGEN_DEFINITIONS: readonly MutagenDefinition[] = [
       return `1×/run: revive ${MITOSIS_REVIVE_PCT[i]}% HP, ${MITOSIS_INVULN_DURATION}s invuln, purge`;
     },
   },
+  {
+    id: 'phageHijack',
+    name: 'Bacteriophage Hijack',
+    shortName: 'Hijack',
+    rarity: 'rare',
+    role: 'Summon',
+    shortDesc: 'Lysed microbes may become hunter drones',
+    maxLevel: 5,
+    iconSvg:
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 3 16 6 16 11 12 14 8 11 8 6"/><path d="M12 14v5M9 17l-3 4M15 17l3 4"/></svg>',
+    effectSummary: (lvl) => {
+      const i = Math.max(0, Math.min(4, (lvl || 1) - 1));
+      return `${PHAGE_HIJACK_CHANCE_PCT[i]}% kill chance: drone (${PHAGE_HIJACK_DMG_MULT[i].toFixed(1)}× DMG)`;
+    },
+  },
+  {
+    id: 'phagocyticOverfill',
+    name: 'Phagocytic Overfill',
+    shortName: 'Overfill',
+    rarity: 'common',
+    role: 'Barrier',
+    shortDesc: 'Excess healing charges temporary shield',
+    maxLevel: 5,
+    iconSvg:
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 8v8M8 12h8"/></svg>',
+    effectSummary: (lvl) => {
+      const i = Math.max(0, Math.min(4, (lvl || 1) - 1));
+      return `Overheal charges shield up to ${OVERFILL_SHIELD_CAP_PCT[i]}% Max HP`;
+    },
+  },
+  {
+    id: 'catalyticPulse',
+    name: 'Catalytic Pulse',
+    shortName: 'Catalyst',
+    rarity: 'rare',
+    role: 'Cooldown',
+    shortDesc: 'Crit kills shave Response cooldowns',
+    maxLevel: 5,
+    iconSvg:
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>',
+    effectSummary: (lvl) => {
+      const i = Math.max(0, Math.min(4, (lvl || 1) - 1));
+      return `Crit kills cut Response CDs by ${CATALYTIC_CD_SHAVE_SEC[i].toFixed(2)}s`;
+    },
+  },
+  {
+    id: 'osmoticAdrenaline',
+    name: 'Osmotic Adrenaline',
+    shortName: 'Osmotic',
+    rarity: 'epic',
+    role: 'Clutch',
+    shortDesc: 'Fire rate ramps up as Integrity drops',
+    maxLevel: 5,
+    iconSvg:
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>',
+    effectSummary: (lvl) => {
+      const i = Math.max(0, Math.min(4, (lvl || 1) - 1));
+      return `Up to +${OSMOTIC_MAX_FIRE_RATE_PCT[i]}% fire rate at low HP`;
+    },
+  },
 ];
 
 export const MUTAGEN_MAP: Record<MutagenId, MutagenDefinition> = Object.fromEntries(
@@ -193,6 +276,11 @@ export const DEFAULT_MUTAGEN_MODIFIERS: MutagenModifiers = {
   lysisCascadePct: 0,
   symbioticShieldPct: 0,
   mitosisRevivePct: 0,
+  phageHijackChance: 0,
+  phageHijackDmgMult: 0,
+  overfillShieldCapPct: 0,
+  catalyticCdShaveSec: 0,
+  osmoticMaxFireRateBonus: 0,
 };
 
 export function getMutagenLevel(copies: number): number {
@@ -300,9 +388,15 @@ export function getEquippedMutagenStates(save: SaveData): EquippedMutagenState[]
   const cap = Math.max(1, Math.min(MUTAGEN_MAX_SLOTS, save.mutagenSlotsUnlocked));
   for (const id of save.equippedMutagens) {
     if (out.length >= cap) break;
-    const lvl = getMutagenLevel(save.mutagenCopies[id] ?? 0);
+    const copies = save.mutagenCopies[id] ?? 0;
+    const lvl = getMutagenLevel(copies);
     if (lvl >= 1 && !out.some((e) => e.id === id)) {
-      out.push({ id, level: lvl });
+      const rawOc = save.mutagenOverclock?.[id] ?? 0;
+      const oc =
+        lvl >= 5 && typeof rawOc === 'number' && Number.isFinite(rawOc) && rawOc > 0
+          ? Math.min(MUTAGEN_MAX_OVERCLOCK, Math.floor(rawOc))
+          : 0;
+      out.push(oc > 0 ? { id, level: lvl, overclock: oc } : { id, level: lvl });
     }
   }
   return out;
@@ -323,33 +417,75 @@ export function computeMutagenModifiers(equipped: EquippedMutagenState[]): Mutag
     ) {
       continue;
     }
-    const idx = Math.max(0, Math.min(4, Math.floor(entry.level) - 1));
+    const lvl = Math.max(1, Math.min(5, Math.floor(entry.level)));
+    const idx = lvl - 1;
+    const ocMult = lvl >= 5 ? getOverclockMultiplier(entry.overclock ?? 0) : 1;
     switch (entry.id) {
       case 'hyperProliferation':
-        mod.spawnRateMult *= 1 + HYPER_SPAWN_PCT[idx] / 100;
-        mod.killResourceMult *= 1 + HYPER_RESOURCE_PCT[idx] / 100;
+        mod.spawnRateMult *= 1 + (HYPER_SPAWN_PCT[idx] / 100) * ocMult;
+        mod.killResourceMult *= 1 + (HYPER_RESOURCE_PCT[idx] / 100) * ocMult;
         break;
       case 'cytotoxicSurge':
-        mod.damageMult *= CYTOTOXIC_MULT[idx];
+        mod.damageMult *= 1 + (CYTOTOXIC_MULT[idx] - 1) * ocMult;
         break;
       case 'metabolicOverclock':
-        mod.dnaMult *= METABOLIC_DNA_MULT[idx];
+        mod.dnaMult *= 1 + (METABOLIC_DNA_MULT[idx] - 1) * ocMult;
         break;
       case 'cryoViscosity':
-        mod.cryoSlowFactor = Math.max(mod.cryoSlowFactor, CRYO_SLOW_PCT[idx] / 100);
+        mod.cryoSlowFactor = Math.max(
+          mod.cryoSlowFactor,
+          Math.min(0.6, (CRYO_SLOW_PCT[idx] / 100) * ocMult),
+        );
         break;
       case 'tCellOverdrive':
         mod.bonusTCells += TCELL_BONUS_COUNT[idx];
-        mod.tCellSpeedMult *= 1 + TCELL_SPEED_PCT[idx] / 100;
+        mod.tCellSpeedMult *= 1 + (TCELL_SPEED_PCT[idx] / 100) * ocMult;
         break;
       case 'lysisCascade':
-        mod.lysisCascadePct = Math.max(mod.lysisCascadePct, LYSIS_CASCADE_PCT[idx] / 100);
+        mod.lysisCascadePct = Math.max(
+          mod.lysisCascadePct,
+          Math.min(1.2, (LYSIS_CASCADE_PCT[idx] / 100) * ocMult),
+        );
         break;
       case 'symbioticShield':
-        mod.symbioticShieldPct = Math.max(mod.symbioticShieldPct, SYMBIOTIC_SHIELD_PCT[idx] / 100);
+        mod.symbioticShieldPct = Math.max(
+          mod.symbioticShieldPct,
+          Math.min(0.9, (SYMBIOTIC_SHIELD_PCT[idx] / 100) * ocMult),
+        );
         break;
       case 'cellularMitosis':
-        mod.mitosisRevivePct = Math.max(mod.mitosisRevivePct, MITOSIS_REVIVE_PCT[idx] / 100);
+        mod.mitosisRevivePct = Math.max(
+          mod.mitosisRevivePct,
+          Math.min(1, (MITOSIS_REVIVE_PCT[idx] / 100) * ocMult),
+        );
+        break;
+      case 'phageHijack':
+        mod.phageHijackChance = Math.max(
+          mod.phageHijackChance,
+          Math.min(0.45, (PHAGE_HIJACK_CHANCE_PCT[idx] / 100) * ocMult),
+        );
+        mod.phageHijackDmgMult = Math.max(
+          mod.phageHijackDmgMult,
+          PHAGE_HIJACK_DMG_MULT[idx] * ocMult,
+        );
+        break;
+      case 'phagocyticOverfill':
+        mod.overfillShieldCapPct = Math.max(
+          mod.overfillShieldCapPct,
+          Math.min(0.95, (OVERFILL_SHIELD_CAP_PCT[idx] / 100) * ocMult),
+        );
+        break;
+      case 'catalyticPulse':
+        mod.catalyticCdShaveSec = Math.max(
+          mod.catalyticCdShaveSec,
+          CATALYTIC_CD_SHAVE_SEC[idx] * ocMult,
+        );
+        break;
+      case 'osmoticAdrenaline':
+        mod.osmoticMaxFireRateBonus = Math.max(
+          mod.osmoticMaxFireRateBonus,
+          (OSMOTIC_MAX_FIRE_RATE_PCT[idx] / 100) * ocMult,
+        );
         break;
     }
   }

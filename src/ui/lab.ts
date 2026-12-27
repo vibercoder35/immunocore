@@ -1,8 +1,17 @@
 import { formatInt, formatNumber, formatStatValue } from '../data/format';
 import { getStrainMilestones, isMutagenBayUnlocked } from '../data/mutagens';
-import { getStrain, STRAIN_UNLOCK_WAVE, STRAINS } from '../data/strains';
+import { CORE_PHENOTYPE_DEFINITIONS } from '../data/phenotypes';
+import {
+  BIOHAZARD_PRESSURE_DEFS,
+  computePressureModifiers,
+  getStrain,
+  STRAIN_UNLOCK_WAVE,
+  STRAINS,
+} from '../data/strains';
 import type {
+  BiohazardPressureId,
   BuyMultiplier,
+  CorePhenotypeId,
   ResearchDefinition,
   ResearchId,
   ResponseDefinition,
@@ -29,6 +38,8 @@ export type LabTab = StatCategory | 'research' | 'responses';
 export interface LabCallbacks {
   onStartRun: (strainId: number, resume: boolean) => void;
   onSelectStrain: (strainId: number) => void;
+  onSelectPhenotype?: (id: CorePhenotypeId) => void;
+  onTogglePressure?: (id: BiohazardPressureId) => void;
   onBuyGenomeStat: (id: StatId, mult: BuyMultiplier) => void;
   onUnlockTrait: (id: TraitId) => void;
   onBuyResearch?: (id: ResearchId) => void;
@@ -52,6 +63,8 @@ export class GenomeLabView {
   private readonly strainStatsEl: HTMLElement;
   private readonly strainRecordEl: HTMLElement;
   private readonly milestoneTrackEl: HTMLElement;
+  private readonly phenotypeStripEl: HTMLElement;
+  private readonly pressureStripEl: HTMLElement;
   private readonly prevBtn: HTMLButtonElement;
   private readonly nextBtn: HTMLButtonElement;
   private readonly startBtn: HTMLButtonElement;
@@ -115,6 +128,8 @@ export class GenomeLabView {
           </div>
           <button type="button" class="strain-nav-btn" id="strain-next" aria-label="Next strain">›</button>
         </div>
+        <div class="phenotype-strip" id="phenotype-strip" aria-label="Immune Core Phenotypes"></div>
+        <div class="pressure-strip hidden" id="pressure-strip" aria-label="Strain 5 Biohazard Pressure modifiers"></div>
         <div class="strain-cta-row">
           <button type="button" class="btn-resume hidden" id="lab-resume-btn">Resume Wave 1</button>
           <button type="button" class="btn-primary" id="lab-start-btn">Begin Run</button>
@@ -183,6 +198,8 @@ export class GenomeLabView {
     this.strainStatsEl = this.el.querySelector('#strain-stats')!;
     this.strainRecordEl = this.el.querySelector('#strain-record')!;
     this.milestoneTrackEl = this.el.querySelector('#strain-milestone-track')!;
+    this.phenotypeStripEl = this.el.querySelector('#phenotype-strip')!;
+    this.pressureStripEl = this.el.querySelector('#pressure-strip')!;
     this.prevBtn = this.el.querySelector('#strain-prev')!;
     this.nextBtn = this.el.querySelector('#strain-next')!;
     this.startBtn = this.el.querySelector('#lab-start-btn')!;
@@ -303,6 +320,54 @@ export class GenomeLabView {
         </span>`;
       })
       .join('');
+
+    // Core Phenotypes strip
+    this.phenotypeStripEl.innerHTML = CORE_PHENOTYPE_DEFINITIONS.map((p) => {
+      const isOwned = p.id === 'macrophage' || Boolean(save.unlockedPhenotypes[p.id]);
+      const isActive = save.selectedPhenotype === p.id;
+      const canBuy = !isOwned && save.dna >= p.unlockCostDna;
+      const tag = isActive
+        ? 'Active'
+        : isOwned
+          ? 'Equip'
+          : `🧬 ${p.unlockCostDna}`;
+      return `<button type="button" class="phenotype-btn${isActive ? ' active' : ''}${isOwned ? ' owned' : canBuy ? ' affordable' : ' locked'}" data-phenotype="${p.id}" title="${p.shortDesc}">
+        <span class="phenotype-name" style="color:${isOwned ? p.accentHex : ''}">${p.shortName}</span>
+        <span class="phenotype-meta">${tag}</span>
+      </button>`;
+    }).join('');
+    this.phenotypeStripEl.querySelectorAll<HTMLButtonElement>('.phenotype-btn').forEach((btn) => {
+      const id = btn.dataset.phenotype as CorePhenotypeId;
+      btn.addEventListener('click', () => this.callbacks.onSelectPhenotype?.(id));
+    });
+
+    // Strain 5 Biohazard Pressure toggles (only on unlocked Strain 5)
+    if (strain.id === 5 && unlocked) {
+      const activeSet = new Set(save.pressureModifiers);
+      const mods = computePressureModifiers(save.pressureModifiers);
+      const dnaBonus = Math.round((mods.dnaMult - 1) * 100);
+      const plBonus = Math.round((mods.plasmidMult - 1) * 100);
+      this.pressureStripEl.classList.remove('hidden');
+      this.pressureStripEl.innerHTML = `
+        <div class="pressure-head">
+          <span>Biohazard Pressure</span>
+          <span class="tabular">+${dnaBonus}% 🧬 · +${plBonus}% 🧪</span>
+        </div>
+        <div class="pressure-chips">
+          ${BIOHAZARD_PRESSURE_DEFS.map(
+            (pr) =>
+              `<button type="button" class="pressure-chip${activeSet.has(pr.id) ? ' active' : ''}" data-pressure="${pr.id}" title="${pr.shortDesc}">${pr.shortName}</button>`,
+          ).join('')}
+        </div>
+      `;
+      this.pressureStripEl.querySelectorAll<HTMLButtonElement>('.pressure-chip').forEach((btn) => {
+        const id = btn.dataset.pressure as BiohazardPressureId;
+        btn.addEventListener('click', () => this.callbacks.onTogglePressure?.(id));
+      });
+    } else {
+      this.pressureStripEl.classList.add('hidden');
+      this.pressureStripEl.innerHTML = '';
+    }
 
     this.prevBtn.disabled = strain.id <= 1;
     this.nextBtn.disabled = strain.id >= STRAINS.length;

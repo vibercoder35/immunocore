@@ -61,11 +61,82 @@ export type ResearchId =
   | 'adaptiveTargeting'
   | 'membraneReinforcement'
   | 'evolutionAutopick'
-  | 'autonomicReflex';
+  | 'autonomicReflex'
+  | 'offlineIncubator'
+  | 'autoReInoculate';
 
 export type ResponseId = 'feverPulse' | 'cytokineStorm' | 'adrenalineSurge';
 
 export type ResponseTriggerMode = 'auto' | 'bossSync';
+
+export type TargetPriorityRule =
+  | 'phage'
+  | 'biofilm'
+  | 'amoeba'
+  | 'boss'
+  | 'fastest'
+  | 'highestHp'
+  | 'closest';
+
+export type AutonomicStrategy = 'cheapest' | 'roundRobin';
+
+export type CorePhenotypeId = 'macrophage' | 'neutrophil' | 'nkCell';
+
+export interface CorePhenotypeDef {
+  id: CorePhenotypeId;
+  name: string;
+  shortName: string;
+  role: string;
+  unlockCostDna: number;
+  accentHex: string;
+  shortDesc: string;
+  damageMult: number;
+  secretionMult: number;
+  critMultAdd: number;
+  rangeMult: number;
+  pierce: number;
+  armorBypass: number;
+  netCooldown: number;
+}
+
+export type BiohazardPressureId =
+  | 'hypoxicMedium'
+  | 'hyperMitosis'
+  | 'denseBiofilm'
+  | 'acceleratedSurge';
+
+export interface BiohazardPressureDef {
+  id: BiohazardPressureId;
+  name: string;
+  shortName: string;
+  shortDesc: string;
+  dnaBonusPct: number;
+  plasmidBonusPct: number;
+}
+
+export interface PressureModifiers {
+  active: BiohazardPressureId[];
+  regenMult: number;
+  coccusSplitCount: number;
+  biofilmRadiusMult: number;
+  biofilmDrAdd: number;
+  enemySpeedMult: number;
+  spawnRateMult: number;
+  dnaMult: number;
+  plasmidMult: number;
+}
+
+export interface ImmuneMemoryModifiers {
+  bacillusDnaMult: number;
+  virusDmgMult: number;
+  sporeDmgMult: number;
+  amoebaDmgReduction: number;
+  coccusFissionSuppressChance: number;
+  biofilmPenetration: number;
+  phageResist: number;
+  superbugDmgMult: number;
+  superbugBonusPlasmidChance: number;
+}
 
 export type MutagenRarity = 'common' | 'rare' | 'epic';
 
@@ -77,7 +148,11 @@ export type MutagenId =
   | 'tCellOverdrive'
   | 'lysisCascade'
   | 'symbioticShield'
-  | 'cellularMitosis';
+  | 'cellularMitosis'
+  | 'phageHijack'
+  | 'phagocyticOverfill'
+  | 'catalyticPulse'
+  | 'osmoticAdrenaline';
 
 export interface MutagenDefinition {
   id: MutagenId;
@@ -94,6 +169,7 @@ export interface MutagenDefinition {
 export interface EquippedMutagenState {
   id: MutagenId;
   level: number;
+  overclock?: number;
 }
 
 export interface MutagenModifiers {
@@ -107,6 +183,11 @@ export interface MutagenModifiers {
   lysisCascadePct: number;
   symbioticShieldPct: number;
   mitosisRevivePct: number;
+  phageHijackChance: number;
+  phageHijackDmgMult: number;
+  overfillShieldCapPct: number;
+  catalyticCdShaveSec: number;
+  osmoticMaxFireRateBonus: number;
 }
 
 export interface MutagenPreset {
@@ -216,6 +297,81 @@ export interface AutonomicConfig {
   enabled: boolean;
   mode: 'pinned' | StatCategory;
   pinnedStats: StatId[];
+  strategy?: AutonomicStrategy;
+  atpReserve?: number;
+}
+
+export interface NutrientBloomEntity {
+  id: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  life: number;
+  maxLife: number;
+  kind: 'atp' | 'dna' | 'overcharge';
+  pulsePhase: number;
+}
+
+export interface BreachCorridorState {
+  active: boolean;
+  angle: number;
+  arcWidth: number;
+  telegraphTimer: number;
+  activeTimer: number;
+  wave: number;
+}
+
+export interface HijackedDroneEntity {
+  id: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  damage: number;
+  life: number;
+  maxLife: number;
+  targetId: number;
+}
+
+export interface NetZoneEntity {
+  x: number;
+  y: number;
+  radius: number;
+  life: number;
+  maxLife: number;
+  slowFactor: number;
+}
+
+export interface OfflineIncubationReport {
+  elapsedSec: number;
+  cappedSec: number;
+  capHours: number;
+  ratePct: number;
+  dnaEarned: number;
+  plasmidsEarned: number;
+}
+
+export interface RunHistoryEntry {
+  id: number;
+  timestamp: string;
+  strainId: number;
+  phenotype: CorePhenotypeId;
+  pressureCount: number;
+  waveReached: number;
+  duration: number;
+  realDuration: number;
+  kills: number;
+  bossKills: number;
+  totalDnaEarned: number;
+  totalPlasmidsEarned: number;
+  dnaPerMin: number;
+  atpPerMin: number;
+  plasmidsPerHour: number;
+  causeOfBreach: CauseOfBreach | null;
+  equippedMutagens: EquippedMutagenState[];
+  activePerks: Partial<Record<PerkId, number>>;
 }
 
 export interface PathogenCodexEntry {
@@ -314,6 +470,7 @@ export interface ProjectileEntity {
   hitIds: number[];
   bounceDepth?: number;
   sourceType?: PathogenType;
+  pierceLeft?: number;
 }
 
 export interface StatDefinition {
@@ -429,9 +586,17 @@ export interface ComputedStats {
   lipidBarrierCap: number;
   maxGameSpeed: number;
   targetingUnlocked: boolean;
+  targetMatrixUnlocked: boolean;
   perkAutoPickUnlocked: boolean;
   autonomicSlots: number;
   autonomicCategoryUnlocked: boolean;
+  offlineRatePct: number;
+  offlineCapHours: number;
+  autoReInoculateUnlocked: boolean;
+  // Derived from phenotype, immune memory, biohazard pressure
+  phenotype: CorePhenotypeId;
+  memory: ImmuneMemoryModifiers;
+  pressure: PressureModifiers;
   // Derived from equipped Mutagens
   mutagens: MutagenModifiers;
   // Derived from active Adaptive Evolution Perks
@@ -448,6 +613,12 @@ export interface GameSettings {
   oledDimmerEnabled: boolean;
   hapticsEnabled: boolean;
   autoPickPerks: boolean;
+  autoReInoculate: boolean;
+  targetPriorityQueue: TargetPriorityRule[];
+  showDpsRatio: boolean;
+  colorblindMode: boolean;
+  ambientEnabled: boolean;
+  ambientVolume: number;
   responseModes: Record<ResponseId, ResponseTriggerMode>;
 }
 
@@ -482,6 +653,8 @@ export interface RunSnapshot {
   pendingDrafts: PerkDraftOffer[];
   responseModes: Record<ResponseId, ResponseTriggerMode>;
   telemetry: CombatTelemetrySnapshot;
+  phenotype?: CorePhenotypeId;
+  pressureModifiers?: BiohazardPressureId[];
 }
 
 export interface RunSummary {
@@ -508,11 +681,15 @@ export interface RunSummary {
   activePerks?: Partial<Record<PerkId, number>>;
   perkOrder?: PerkId[];
   telemetry?: CombatTelemetry;
+  phenotype?: CorePhenotypeId;
+  pressureModifiers?: BiohazardPressureId[];
+  equippedMutagens?: EquippedMutagenState[];
 }
 
 export interface SaveData {
   schemaVersion: number;
   updatedAt: string;
+  lastActiveAt: number;
   dna: number;
   plasmids: number;
   mutagenBayUnlocked: boolean;
@@ -520,10 +697,17 @@ export interface SaveData {
   mutagenCopies: Partial<Record<MutagenId, number>>;
   equippedMutagens: MutagenId[];
   mutagenPresets: MutagenPreset[];
+  mutagenOverclock: Partial<Record<MutagenId, number>>;
   claimedMilestones: string[];
   selectedStrain: number;
   unlockedStrains: number;
   highestWaveByStrain: Record<string, number>;
+  bestDnaPerMinByStrain: Record<string, number>;
+  runHistory: RunHistoryEntry[];
+  selectedPhenotype: CorePhenotypeId;
+  unlockedPhenotypes: Partial<Record<CorePhenotypeId, boolean>>;
+  pressureModifiers: BiohazardPressureId[];
+  onboardingStep: number;
   genomeLevels: Partial<Record<StatId, number>>;
   unlockedTraits: Partial<Record<TraitId, boolean>>;
   researchLevels: Partial<Record<ResearchId, number>>;
@@ -560,6 +744,8 @@ export interface SimEventCallbacks {
   onPerkDraftQueued?: (offer: PerkDraftOffer) => void;
   onPerkSelected?: (perkId: PerkId, autoPicked: boolean) => void;
   onAutoBuy?: (statId: StatId) => void;
+  onBloomCollected?: (bloom: NutrientBloomEntity, rewardLabel: string) => void;
+  onBreachCorridor?: (wave: number) => void;
   onCoreHit?: (damage: number) => void;
   onResponseTrigger?: (id: ResponseId) => void;
   onMitosisTrigger?: () => void;

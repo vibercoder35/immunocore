@@ -24,15 +24,15 @@ describe('Schema v3 migration, strict validation, sanitization & security harden
   });
 
   // Group 1: Schema version strictness
-  it('1. validates schemaVersion strictly (accepts undefined/1/2/3 -> 3; rejects invalid/non-int/<1/>3)', () => {
-    expect(SAVE_SCHEMA_VERSION).toBe(3);
+  it('1. validates schemaVersion strictly (accepts undefined/1/2/3/4 -> 4; rejects invalid/non-int/<1/>4)', () => {
+    expect(SAVE_SCHEMA_VERSION).toBe(4);
     expect(STORAGE_KEY).toBe('immunocore_save_v1');
 
-    for (const validVer of [undefined, 1, 2, 3]) {
+    for (const validVer of [undefined, 1, 2, 3, 4]) {
       const payload = validVer === undefined ? { dna: 10 } : { schemaVersion: validVer, dna: 10 };
       const res = validateAndMigrateSave(payload);
       expect(res.ok).toBe(true);
-      expect(res.data!.schemaVersion).toBe(3);
+      expect(res.data!.schemaVersion).toBe(4);
     }
 
     for (const badVer of [
@@ -54,10 +54,10 @@ describe('Schema v3 migration, strict validation, sanitization & security harden
       expect(res.error).toBe('Invalid schemaVersion field.');
     }
 
-    for (const futureVer of [4, 5, 99]) {
+    for (const futureVer of [5, 6, 99]) {
       const res = validateAndMigrateSave({ schemaVersion: futureVer, dna: 10 });
       expect(res.ok).toBe(false);
-      expect(res.error).toBe(`Save schema v${futureVer} is newer than supported v3.`);
+      expect(res.error).toBe(`Save schema v${futureVer} is newer than supported v4.`);
     }
   });
 
@@ -123,11 +123,17 @@ describe('Schema v3 migration, strict validation, sanitization & security harden
     const migrated = validateAndMigrateSave(v2Save);
     expect(migrated.ok).toBe(true);
     const data = migrated.data!;
-    expect(data.schemaVersion).toBe(3);
+    expect(data.schemaVersion).toBe(4);
     expect(data.dna).toBe(512);
     expect(data.plasmids).toBe(85);
     expect(data.mutagenPresets.map((p) => p.name)).toEqual(['Farm', 'Push', 'Boss']);
-    expect(data.autonomicConfig).toEqual({ enabled: false, mode: 'pinned', pinnedStats: [] });
+    expect(data.autonomicConfig).toEqual({
+      enabled: false,
+      mode: 'pinned',
+      pinnedStats: [],
+      strategy: 'cheapest',
+      atpReserve: 0,
+    });
 
     // Codex seeded for v2 with 0 kills (no kill inflation)
     expect(data.codex.bacillus).toEqual({ discovered: true, kills: 0, firstSeenWave: 1 });
@@ -172,6 +178,8 @@ describe('Schema v3 migration, strict validation, sanitization & security harden
     data.autonomicConfig = {
       enabled: true,
       mode: 'antibodies',
+      strategy: 'cheapest',
+      atpReserve: 0,
       pinnedStats: ['cytotoxicity', 'secretionRate'],
     };
     data.mutagenPresets[0] = { name: 'DNA Farm', mutagens: ['cytotoxicSurge', 'cryoViscosity'] };
@@ -316,6 +324,8 @@ describe('Schema v3 migration, strict validation, sanitization & security harden
       enabled: true,
       mode: 'membrane',
       pinnedStats: ['cytotoxicity', 'secretionRate', 'maxIntegrity'],
+      strategy: 'cheapest',
+      atpReserve: 0,
     });
 
     const bad = validateAndMigrateSave({
@@ -331,6 +341,8 @@ describe('Schema v3 migration, strict validation, sanitization & security harden
       enabled: false,
       mode: 'pinned',
       pinnedStats: [],
+      strategy: 'cheapest',
+      atpReserve: 0,
     });
   });
 

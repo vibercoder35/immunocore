@@ -418,3 +418,107 @@ export function getWaveBaseAtpReward(wave: number, strain: StrainConfig): number
 export function getWaveBaseDnaReward(wave: number, strain: StrainConfig): number {
   return (1.5 + wave * 0.65) * strain.dnaMult;
 }
+
+import type { BiohazardPressureDef, BiohazardPressureId, PressureModifiers } from './types';
+
+export const BIOHAZARD_PRESSURE_DEFS: readonly BiohazardPressureDef[] = [
+  {
+    id: 'hypoxicMedium',
+    name: 'Hypoxic Medium',
+    shortName: 'Hypoxia',
+    shortDesc: '-30% Cellular Regen',
+    dnaBonusPct: 25,
+    plasmidBonusPct: 20,
+  },
+  {
+    id: 'hyperMitosis',
+    name: 'Hyper-Mitosis',
+    shortName: '3× Split',
+    shortDesc: 'Mitotic Coccus splits into 3 daughters',
+    dnaBonusPct: 25,
+    plasmidBonusPct: 20,
+  },
+  {
+    id: 'denseBiofilm',
+    name: 'Dense Biofilm',
+    shortName: 'Biofilm+',
+    shortDesc: '+50% Biofilm aura radius & +8% DR',
+    dnaBonusPct: 25,
+    plasmidBonusPct: 20,
+  },
+  {
+    id: 'acceleratedSurge',
+    name: 'Accelerated Surge',
+    shortName: 'Surge+',
+    shortDesc: '+15% pathogen speed & +20% spawns',
+    dnaBonusPct: 25,
+    plasmidBonusPct: 20,
+  },
+];
+
+export const BIOHAZARD_PRESSURE_MAP: Record<BiohazardPressureId, BiohazardPressureDef> =
+  Object.fromEntries(BIOHAZARD_PRESSURE_DEFS.map((p) => [p.id, p])) as Record<
+    BiohazardPressureId,
+    BiohazardPressureDef
+  >;
+
+export const VALID_PRESSURE_IDS: ReadonlySet<string> = new Set(
+  BIOHAZARD_PRESSURE_DEFS.map((p) => p.id),
+);
+
+export const DEFAULT_PRESSURE_MODIFIERS: Readonly<PressureModifiers> = Object.freeze({
+  active: [],
+  regenMult: 1,
+  coccusSplitCount: 2,
+  biofilmRadiusMult: 1,
+  biofilmDrAdd: 0,
+  enemySpeedMult: 1,
+  spawnRateMult: 1,
+  dnaMult: 1,
+  plasmidMult: 1,
+});
+
+export function computePressureModifiers(
+  active?: readonly BiohazardPressureId[] | null,
+): PressureModifiers {
+  if (!Array.isArray(active) || active.length === 0) {
+    return { ...DEFAULT_PRESSURE_MODIFIERS, active: [] };
+  }
+  const unique: BiohazardPressureId[] = [];
+  for (const id of active) {
+    if (typeof id === 'string' && VALID_PRESSURE_IDS.has(id) && !unique.includes(id as BiohazardPressureId)) {
+      unique.push(id as BiohazardPressureId);
+    }
+  }
+  if (unique.length === 0) {
+    return { ...DEFAULT_PRESSURE_MODIFIERS, active: [] };
+  }
+
+  let dnaBonus = 0;
+  let plasmidBonus = 0;
+  const mod: PressureModifiers = { ...DEFAULT_PRESSURE_MODIFIERS, active: unique };
+  for (const id of unique) {
+    const def = BIOHAZARD_PRESSURE_MAP[id];
+    dnaBonus += def.dnaBonusPct / 100;
+    plasmidBonus += def.plasmidBonusPct / 100;
+    switch (id) {
+      case 'hypoxicMedium':
+        mod.regenMult *= 0.7;
+        break;
+      case 'hyperMitosis':
+        mod.coccusSplitCount = 3;
+        break;
+      case 'denseBiofilm':
+        mod.biofilmRadiusMult = 1.5;
+        mod.biofilmDrAdd = 0.08;
+        break;
+      case 'acceleratedSurge':
+        mod.enemySpeedMult *= 1.15;
+        mod.spawnRateMult *= 1.2;
+        break;
+    }
+  }
+  mod.dnaMult = 1 + dnaBonus;
+  mod.plasmidMult = 1 + plasmidBonus;
+  return mod;
+}

@@ -1,5 +1,6 @@
 import './styles/main.css';
-import { SoundEngine } from './audio/sfx';
+import { SoundEngine, type AmbientMood } from './audio/sfx';
+import { computeOfflineIncubation } from './data/incubator';
 import {
   applyMutagenPreset,
   getEligibleSynthesisPool,
@@ -7,14 +8,17 @@ import {
   getMutagenLevel,
   getMutagenProgress,
   getNextSlotUnlockCost,
+  getOverclockCost,
   isMutagenBayUnlocked,
   MUTAGEN_MAX_COPIES,
+  MUTAGEN_MAX_OVERCLOCK,
   MUTAGEN_MAX_SLOTS,
   MUTAGEN_PRESET_NAMES,
   MUTAGEN_SYNTHESIS_COST,
   rollSynthesisMutagen,
 } from './data/mutagens';
 import { PERK_MAP } from './data/perks';
+import { CORE_PHENOTYPE_MAP } from './data/phenotypes';
 import {
   getResearchCost,
   getResponseCost,
@@ -23,15 +27,20 @@ import {
   RESPONSE_DEFINITIONS,
   RESPONSE_MAP,
 } from './data/research';
+import { getStrain } from './data/strains';
 import type {
+  BiohazardPressureId,
   BuyMultiplier,
+  CorePhenotypeId,
   MutagenId,
   ResearchId,
   ResponseId,
+  RunHistoryEntry,
   SaveData,
   StatCategory,
   StatId,
   TargetingPriority,
+  TargetPriorityRule,
   TraitId,
 } from './data/types';
 import {
@@ -48,10 +57,15 @@ import { initPwaUpdater } from './platform/pwa';
 import { isWakeLockSupported, WakeLockController } from './platform/wakelock';
 import { ArenaRenderer } from './render/canvas';
 import {
+  renderCultureCertificateCanvas,
+  shareOrDownloadCertificate,
+} from './render/shareCard';
+import {
   downloadSaveFile,
   exportSaveString,
   importSaveString,
   loadSave,
+  MAX_RUN_HISTORY,
   persistSave,
   readSaveFile,
   resetSave,
@@ -65,12 +79,15 @@ import { HudView } from './ui/hud';
 import { GenomeLabView } from './ui/lab';
 import {
   CrisprConfirmModal,
+  IncubationModal,
   PauseOverlay,
   RunSummaryModal,
   SettingsModal,
+  TargetMatrixModal,
   ToastManager,
 } from './ui/modals';
 import { MutagenBayModal, type SynthesisResult } from './ui/mutagens';
+import { OnboardingGuide } from './ui/onboarding';
 import { PwaUpdateBanner } from './ui/pwaBanner';
 
 const TARGET_ORDER: readonly TargetingPriority[] = [
@@ -80,6 +97,8 @@ const TARGET_ORDER: readonly TargetingPriority[] = [
   'bossFirst',
 ];
 
+const AUTONOMIC_RESERVE_STEPS = [0, 100, 500, 2000, 10000] as const;
+const AUTO_RETRY_TOTAL_SEC = 5;
 const BOSS_SONAR_INTERVAL_MS = 2600;
 const DIMMER_UI_REFRESH_SEC = 0.4;
 
@@ -92,13 +111,24 @@ function isDevUrlFlag(): boolean {
 }
 
 let save: SaveData = loadSave();
+const bootOfflineReport = computeOfflineIncubation(save, Date.now());
 let mode: 'lab' | 'run' = 'lab';
 let lastBossSonarMs = 0;
 let dimmerUiTimer = 0;
+let autoRetryCountdown = 0;
+let autoRetryStrainId = 1;
+let lastAmbientMood: AmbientMood | null = null;
+
+function saveNow(): void {
+  save.lastActiveAt = Date.now();
+  persistSave(save);
+}
 
 const sfx = new SoundEngine();
 sfx.setMuted(save.settings.muted);
 sfx.setVolume(save.settings.volume);
+sfx.setAmbientEnabled(save.settings.ambientEnabled);
+sfx.setAmbientVolume(save.settings.ambientVolume);
 
 const haptics = new HapticsController(save.settings.hapticsEnabled);
 const wakeLock = new WakeLockController({ autoAttach: true });
@@ -117,13 +147,64 @@ appRoot.appendChild(frame);
 
 const toasts = new ToastManager();
 
+function syncAmbientMood(): void {
+  let next: AmbientMood;
+  if (document.hidden || oledDimmer.isActive() || (mode === 'run' && sim.paused)) {
+    next = 'dimmed';
+  } else if (mode === 'run' && sim.running && !sim.ended) {
+    next = sim.getActiveBoss() ? 'boss' : 'combat';
+  } else {
+    next = 'lab';
+  }
+  if (next !== lastAmbientMood) {
+    lastAmbientMood = next;
+    sfx.setAmbientMood(next);
+  }
+}
+
+function syncThemeAndAudio(): void {
+  document.documentElement.dataset.colorblind = save.settings.colorblindMode ? 'true' : 'false';
+  renderer.colorblindMode = save.settings.colorblindMode;
+  hud.setShowDpsRatio(save.settings.showDpsRatio);
+  sfx.setMuted(save.settings.muted);
+  sfx.setVolume(save.settings.volume);
+  sfx.setAmbientEnabled(save.settings.ambientEnabled);
+  sfx.setAmbientVolume(save.settings.ambientVolume);
+  syncAmbientMood();
+}
+
+function cancelAutoRetry(): void {
+  if (autoRetryCountdown > 0) {
+    autoRetryCountdown = 0;
+    summaryModal.clearAutoRetry();
+  }
+}
+
+function syncOnboardingHint(): void {
+  const step = save.onboardingStep;
+  if (mode === 'run' && (step === 0 || step === 2)) {
+    onboardingGuide.showStep(step);
+  } else if (mode === 'lab' && step === 1) {
+    onboardingGuide.showStep(1);
+  } else {
+    onboardingGuide.hide();
+  }
+}
+
+function advanceOnboardingFrom(expectedStep: 0 | 1 | 2): void {
+  if (save.onboardingStep !== expectedStep) return;
+  save.onboardingStep = expectedStep + 1;
+  saveNow();
+  syncOnboardingHint();
+}
+
 const pwaBanner = new PwaUpdateBanner({
   onReload: async () => {
     if (mode === 'run' && sim.running && !sim.ended) {
       sim.flushCodexUpdates(save.codex);
       save.activeRun = sim.createSnapshot();
     }
-    persistSave(save);
+    saveNow();
     await pwaUpdater.applyUpdate();
   },
 });
@@ -137,7 +218,45 @@ const pwaUpdater = initPwaUpdater({
 const labView = new GenomeLabView({
   onSelectStrain: (strainId) => {
     save.selectedStrain = strainId;
-    persistSave(save);
+    saveNow();
+    labView.render(save);
+  },
+  onSelectPhenotype: (id: CorePhenotypeId) => {
+    const def = CORE_PHENOTYPE_MAP[id];
+    if (!def) return;
+    if (id === 'macrophage' || save.unlockedPhenotypes[id]) {
+      save.selectedPhenotype = id;
+      saveNow();
+      sfx.playUpgrade();
+      haptics.tap();
+      labView.render(save);
+      return;
+    }
+    if (save.dna < def.unlockCostDna) {
+      toasts.show(`Need ${def.unlockCostDna} 🧬 to unlock ${def.name}.`, 'warn', 2000);
+      return;
+    }
+    save.dna -= def.unlockCostDna;
+    save.unlockedPhenotypes[id] = true;
+    save.selectedPhenotype = id;
+    saveNow();
+    sfx.playResponse();
+    haptics.upgrade();
+    toasts.show(`Unlocked Phenotype: ${def.name}!`, 'dna', 2400);
+    advanceOnboardingFrom(1);
+    labView.render(save);
+  },
+  onTogglePressure: (id: BiohazardPressureId) => {
+    if (save.unlockedStrains < 5) return;
+    const idx = save.pressureModifiers.indexOf(id);
+    if (idx >= 0) {
+      save.pressureModifiers.splice(idx, 1);
+    } else {
+      save.pressureModifiers.push(id);
+    }
+    saveNow();
+    sfx.playUpgrade();
+    haptics.tap();
     labView.render(save);
   },
   onStartRun: (strainId, resume) => {
@@ -195,6 +314,12 @@ petriSection.appendChild(canvas);
 runScreen.appendChild(petriSection);
 
 const renderer = new ArenaRenderer(canvas);
+canvas.addEventListener('pointerdown', (e) => {
+  if (mode !== 'run' || !sim.running || sim.paused || sim.ended) return;
+  const pt = renderer.screenToWorld(e.clientX, e.clientY);
+  if (!pt) return;
+  sim.tryCollectBloomAt(pt.x, pt.y);
+});
 
 function getPauseLoadout() {
   return {
@@ -212,19 +337,36 @@ function shouldKeepPausedAfterSubModal(): boolean {
   return (
     pauseOverlay.isVisible() ||
     settingsModal.isVisible() ||
-    draftModal.isVisible()
+    draftModal.isVisible() ||
+    targetMatrixModal.isVisible() ||
+    codexModal.isVisible()
   );
 }
 
 const sim = new Simulation({
   onShoot: (isMultishot) => sfx.playShoot(isMultishot),
   onCrit: () => sfx.playCrit(),
-  onKill: (_type, isBoss) => sfx.playLysis(isBoss),
+  onKill: (_type, isBoss) => {
+    sfx.playLysis(isBoss);
+    if (isBoss) syncAmbientMood();
+  },
   onTCellSlice: (isBoss) => sfx.playTCellSlice(isBoss),
   onCoreHit: () => sfx.playCoreHit(),
   onResponseTrigger: () => sfx.playResponse(),
   onChainBounce: (hopIndex) => sfx.playChainBounce(hopIndex),
   onLysisCascade: (targetsHit, killsInBurst) => sfx.playLysisCascade(targetsHit, killsInBurst),
+  onBloomCollected: (_bloom, rewardLabel) => {
+    sfx.playBloomCollect();
+    haptics.tap();
+    toasts.show(`Nutrient Bloom: ${rewardLabel}`, 'dna', 2000);
+    advanceOnboardingFrom(2);
+    hud.update(sim, save.dna);
+    deck.update(sim);
+  },
+  onBreachCorridor: (wave) => {
+    haptics.bossAlert();
+    toasts.show(`Wave ${wave}: Breach Corridor Incoming!`, 'warn', 2600);
+  },
   onBossPhase: (kind, wave) => {
     sfx.playBossPhase(kind);
     haptics.bossPhase();
@@ -299,12 +441,13 @@ const sim = new Simulation({
       toasts.show(`Spontaneous: +1 ${names}`, 'dna', 2800);
     }
     save.activeRun = sim.createSnapshot();
-    persistSave(save);
+    saveNow();
   },
   onBossSpawn: (wave) => {
     sfx.playBossSonar();
     haptics.bossAlert();
     lastBossSonarMs = performance.now();
+    syncAmbientMood();
     toasts.show(`Wave ${wave}: Superbug Detected!`, 'warn', 3200);
   },
   onRunEnd: (summary) => {
@@ -313,6 +456,8 @@ const sim = new Simulation({
     oledDimmer.hide();
     draftModal.hide();
     codexModal.hide();
+    targetMatrixModal.hide();
+    onboardingGuide.hide();
     void wakeLock.setActive(false);
 
     save.dna += summary.totalDnaEarned;
@@ -334,11 +479,51 @@ const sim = new Simulation({
     if (summary.unlockedMutagenBay || isMutagenBayUnlocked(save)) {
       save.mutagenBayUnlocked = true;
     }
+
+    const realDur = Math.max(1, summary.realDuration ?? summary.duration);
+    const dnaPerMin = summary.totalDnaEarned / (realDur / 60);
+    const atpPerMin = (summary.atpEarned ?? summary.atpSpent) / (realDur / 60);
+    const plasmidsPerHour = summary.totalPlasmidsEarned / (realDur / 3600);
+    if (dnaPerMin > (save.bestDnaPerMinByStrain[key] ?? 0)) {
+      save.bestDnaPerMinByStrain[key] = dnaPerMin;
+    }
+
+    const historyEntry: RunHistoryEntry = {
+      id: Date.now(),
+      timestamp: new Date().toISOString(),
+      strainId: summary.strainId,
+      phenotype: summary.phenotype ?? save.selectedPhenotype,
+      pressureCount: summary.pressureModifiers?.length ?? 0,
+      waveReached: summary.waveReached,
+      duration: summary.duration,
+      realDuration: summary.realDuration ?? summary.duration,
+      kills: summary.kills,
+      bossKills: summary.bossKills,
+      totalDnaEarned: summary.totalDnaEarned,
+      totalPlasmidsEarned: summary.totalPlasmidsEarned,
+      dnaPerMin,
+      atpPerMin,
+      plasmidsPerHour,
+      causeOfBreach: summary.telemetry?.causeOfBreach ?? null,
+      equippedMutagens: (summary.equippedMutagens ?? []).map((m) => ({ ...m })),
+      activePerks: { ...(summary.activePerks ?? {}) },
+    };
+    save.runHistory = [historyEntry, ...save.runHistory].slice(0, MAX_RUN_HISTORY);
+
     save.activeRun = null;
-    persistSave(save);
+    saveNow();
+    syncAmbientMood();
 
     pauseOverlay.hide();
     summaryModal.show(summary);
+
+    if ((save.researchLevels.autoReInoculate ?? 0) >= 1 && save.settings.autoReInoculate) {
+      autoRetryCountdown = AUTO_RETRY_TOTAL_SEC;
+      autoRetryStrainId = summary.strainId;
+      summaryModal.updateAutoRetry(autoRetryCountdown, AUTO_RETRY_TOTAL_SEC);
+    } else {
+      cancelAutoRetry();
+    }
   },
 });
 
@@ -351,6 +536,7 @@ const hud = new HudView({
     sfx.playUpgrade();
     haptics.tap();
     toasts.show(`Speed: ${spd}x`, 'info', 900);
+    advanceOnboardingFrom(2);
     hud.update(sim, save.dna);
   },
   onPause: () => {
@@ -358,7 +544,8 @@ const hud = new HudView({
     sim.paused = true;
     sim.flushCodexUpdates(save.codex);
     save.activeRun = sim.createSnapshot();
-    persistSave(save);
+    saveNow();
+    syncAmbientMood();
     pauseOverlay.show(undefined, getPauseLoadout());
   },
   onSettings: () => {
@@ -366,7 +553,8 @@ const hud = new HudView({
       sim.paused = true;
       sim.flushCodexUpdates(save.codex);
       save.activeRun = sim.createSnapshot();
-      persistSave(save);
+      saveNow();
+      syncAmbientMood();
     }
     settingsModal.show();
   },
@@ -376,14 +564,21 @@ const hud = new HudView({
     const next = TARGET_ORDER[(idx + 1) % TARGET_ORDER.length];
     sim.targetingPriority = next;
     save.settings.targetingPriority = next;
-    persistSave(save);
+    saveNow();
     sfx.playUpgrade();
     haptics.tap();
     hud.update(sim, save.dna);
   },
+  onOpenTargetMatrix: () => {
+    if (mode !== 'run' || sim.ended || !sim.stats.targetMatrixUnlocked) return;
+    sim.paused = true;
+    syncAmbientMood();
+    targetMatrixModal.show(save.settings.targetPriorityQueue);
+  },
   onOpenDraft: () => {
     if (mode !== 'run' || sim.ended || sim.pendingDrafts.length === 0) return;
     sim.paused = true;
+    syncAmbientMood();
     haptics.tap();
     draftModal.show(sim.pendingDrafts[0], sim.activePerks, sim.pendingDrafts.length);
   },
@@ -392,6 +587,7 @@ const hud = new HudView({
     sim.paused = false;
     dimmerUiTimer = 0;
     oledDimmer.show(sim, save.dna);
+    syncAmbientMood();
   },
   onResponseClick: (id: ResponseId) => {
     if (mode !== 'run' || sim.ended) return;
@@ -401,7 +597,7 @@ const hud = new HudView({
     } else {
       const next = sim.toggleResponseMode(id);
       save.settings.responseModes[id] = next;
-      persistSave(save);
+      saveNow();
       sfx.playUpgrade();
       haptics.tap();
       const label = next === 'bossSync' ? 'Boss-Sync' : 'Auto';
@@ -419,6 +615,7 @@ const deck = new AdaptationDeck({
     if (bought > 0) {
       sfx.playUpgrade();
       haptics.upgrade();
+      advanceOnboardingFrom(0);
       deck.flashCard(id);
       deck.update(sim);
       hud.update(sim, save.dna);
@@ -442,7 +639,7 @@ const deck = new AdaptationDeck({
     }
     save.autonomicConfig = { ...save.autonomicConfig, pinnedStats: pinned };
     sim.setAutonomicConfig(save.autonomicConfig);
-    persistSave(save);
+    saveNow();
     haptics.tap();
     deck.update(sim);
   },
@@ -450,7 +647,7 @@ const deck = new AdaptationDeck({
     if (sim.stats.autonomicSlots <= 0) return;
     save.autonomicConfig = { ...save.autonomicConfig, enabled };
     sim.setAutonomicConfig(save.autonomicConfig);
-    persistSave(save);
+    saveNow();
     haptics.tap();
     deck.update(sim);
   },
@@ -458,7 +655,30 @@ const deck = new AdaptationDeck({
     if (!sim.stats.autonomicCategoryUnlocked) return;
     save.autonomicConfig = { ...save.autonomicConfig, mode: nextMode };
     sim.setAutonomicConfig(save.autonomicConfig);
-    persistSave(save);
+    saveNow();
+    haptics.tap();
+    deck.update(sim);
+  },
+  onCycleAutonomicStrategy: () => {
+    if (sim.stats.autonomicSlots <= 0) return;
+    const nextStrategy = save.autonomicConfig.strategy === 'cheapest' ? 'roundRobin' : 'cheapest';
+    save.autonomicConfig = { ...save.autonomicConfig, strategy: nextStrategy };
+    sim.setAutonomicConfig(save.autonomicConfig);
+    saveNow();
+    haptics.tap();
+    deck.update(sim);
+  },
+  onCycleAutonomicReserve: () => {
+    if (sim.stats.autonomicSlots <= 0) return;
+    const cur = save.autonomicConfig.atpReserve ?? 0;
+    const curIdx = AUTONOMIC_RESERVE_STEPS.findIndex((step) => step >= cur);
+    const nextIdx = curIdx < 0 ? 0 : (curIdx + 1) % AUTONOMIC_RESERVE_STEPS.length;
+    save.autonomicConfig = {
+      ...save.autonomicConfig,
+      atpReserve: AUTONOMIC_RESERVE_STEPS[nextIdx],
+    };
+    sim.setAutonomicConfig(save.autonomicConfig);
+    saveNow();
     haptics.tap();
     deck.update(sim);
   },
@@ -470,13 +690,14 @@ const draftModal = new DraftModal({
     const ok = sim.selectPerk(perkId, draftId);
     if (!ok) return;
     save.activeRun = sim.createSnapshot();
-    persistSave(save);
+    saveNow();
     if (sim.pendingDrafts.length > 0) {
       draftModal.show(sim.pendingDrafts[0], sim.activePerks, sim.pendingDrafts.length);
     } else {
       draftModal.hide();
-      if (!pauseOverlay.isVisible() && !settingsModal.isVisible()) {
+      if (!shouldKeepPausedAfterSubModal()) {
         sim.paused = false;
+        syncAmbientMood();
       }
     }
     hud.update(sim, save.dna);
@@ -485,12 +706,14 @@ const draftModal = new DraftModal({
   onDefer: () => {
     if (!shouldKeepPausedAfterSubModal() && mode === 'run' && sim.running && !sim.ended) {
       sim.paused = false;
+      syncAmbientMood();
     }
   },
 });
 
 const oledDimmer = new OledDimmer({
   onWake: () => {
+    syncAmbientMood();
     if (mode === 'run') {
       renderer.render(sim, 0);
       hud.update(sim, save.dna);
@@ -507,6 +730,52 @@ const codexModal = new CodexModal({
     return save;
   },
   getActiveSim: () => (mode === 'run' && !sim.ended ? sim : null),
+  onClose: () => {
+    if (mode === 'run' && sim.running && !sim.ended && !shouldKeepPausedAfterSubModal()) {
+      sim.paused = false;
+      syncAmbientMood();
+    }
+  },
+});
+
+const targetMatrixModal = new TargetMatrixModal({
+  onSave: (queue: TargetPriorityRule[]) => {
+    save.settings.targetPriorityQueue = [...queue];
+    sim.setTargetPriorityQueue(queue);
+    saveNow();
+    sfx.playUpgrade();
+    haptics.tap();
+    toasts.show('Target Priority Matrix saved', 'info', 1600);
+  },
+  onClose: () => {
+    if (mode === 'run' && sim.running && !sim.ended && !shouldKeepPausedAfterSubModal()) {
+      sim.paused = false;
+      syncAmbientMood();
+    }
+  },
+});
+
+const incubationModal = new IncubationModal({
+  onCollect: (report) => {
+    save.dna += report.dnaEarned;
+    save.plasmids += report.plasmidsEarned;
+    save.lifetimeStats.totalDnaEarned += report.dnaEarned;
+    save.lifetimeStats.totalPlasmidsEarned += report.plasmidsEarned;
+    saveNow();
+    sfx.playResponse();
+    haptics.upgrade();
+    const parts = [`+${Math.round(report.dnaEarned)} 🧬`];
+    if (report.plasmidsEarned > 0) parts.push(`+${report.plasmidsEarned} 🧪`);
+    toasts.show(`Incubator Collected: ${parts.join(', ')}`, 'dna', 2800);
+    labView.render(save);
+  },
+});
+
+const onboardingGuide = new OnboardingGuide({
+  onDismiss: () => {
+    save.onboardingStep = 3;
+    saveNow();
+  },
 });
 
 const crisprModal = new CrisprConfirmModal({
@@ -523,7 +792,7 @@ const crisprModal = new CrisprConfirmModal({
     save.dna += spentDna;
     save.genomeLevels = {};
     // Note: Intentionally do NOT increment save.lifetimeStats.totalDnaEarned on refund!
-    persistSave(save);
+    saveNow();
     sfx.playResponse();
     haptics.upgrade();
     toasts.show(`CRISPR Respec: +${Math.round(spentDna)} 🧬 refunded`, 'dna', 2800);
@@ -542,7 +811,7 @@ const mutagenModal = new MutagenBayModal({
     }
     save.plasmids -= cost;
     save.mutagenSlotsUnlocked++;
-    persistSave(save);
+    saveNow();
     sfx.playResponse();
     toasts.show(`Mutagen Slot ${save.mutagenSlotsUnlocked} Unlocked!`, 'plasmid', 2200);
     mutagenModal.render(save);
@@ -560,7 +829,7 @@ const mutagenModal = new MutagenBayModal({
     const nextCopies = Math.min(MUTAGEN_MAX_COPIES, prevCopies + 1);
     save.mutagenCopies[rolled.id] = nextCopies;
     const prog = getMutagenProgress(nextCopies);
-    persistSave(save);
+    saveNow();
 
     sfx.playResponse();
     labView.render(save);
@@ -579,7 +848,7 @@ const mutagenModal = new MutagenBayModal({
     const idx = save.equippedMutagens.indexOf(id);
     if (idx >= 0) {
       save.equippedMutagens.splice(idx, 1);
-      persistSave(save);
+      saveNow();
       sfx.playUpgrade();
     } else {
       if (getMutagenLevel(save.mutagenCopies[id] ?? 0) < 1) return;
@@ -588,15 +857,30 @@ const mutagenModal = new MutagenBayModal({
         return;
       }
       save.equippedMutagens.push(id);
-      persistSave(save);
+      saveNow();
       sfx.playUpgrade();
     }
     mutagenModal.render(save);
     labView.render(save);
   },
+  onOverclock: (id: MutagenId) => {
+    if (getMutagenLevel(save.mutagenCopies[id] ?? 0) < 5) return;
+    const curOc = save.mutagenOverclock[id] ?? 0;
+    if (curOc >= MUTAGEN_MAX_OVERCLOCK) return;
+    const cost = getOverclockCost(curOc);
+    if (save.plasmids < cost) return;
+    save.plasmids -= cost;
+    save.mutagenOverclock[id] = curOc + 1;
+    saveNow();
+    sfx.playResponse();
+    haptics.upgrade();
+    toasts.show(`Overclocked to +${curOc + 1}!`, 'plasmid', 1800);
+    mutagenModal.render(save);
+    labView.render(save);
+  },
   onLoadPreset: (presetIndex: number) => {
     const applied = applyMutagenPreset(save, presetIndex);
-    persistSave(save);
+    saveNow();
     sfx.playUpgrade();
     haptics.tap();
     const label = save.mutagenPresets[presetIndex]?.name ?? MUTAGEN_PRESET_NAMES[presetIndex];
@@ -610,7 +894,7 @@ const mutagenModal = new MutagenBayModal({
       name: label,
       mutagens: [...save.equippedMutagens],
     };
-    persistSave(save);
+    saveNow();
     sfx.playResponse();
     haptics.upgrade();
     toasts.show(`Saved ${save.equippedMutagens.length} to ${label} preset`, 'plasmid', 1800);
@@ -624,6 +908,7 @@ const pauseOverlay = new PauseOverlay({
     pauseOverlay.hide();
     if (!shouldKeepPausedAfterSubModal()) {
       sim.paused = false;
+      syncAmbientMood();
     }
   },
   onSettings: () => {
@@ -639,11 +924,12 @@ const pauseOverlay = new PauseOverlay({
     sim.paused = false;
     dimmerUiTimer = 0;
     oledDimmer.show(sim, save.dna);
+    syncAmbientMood();
   },
   onReturnToLab: () => {
     sim.flushCodexUpdates(save.codex);
     save.activeRun = sim.createSnapshot();
-    persistSave(save);
+    saveNow();
     pauseOverlay.hide();
     switchToLab();
   },
@@ -656,10 +942,35 @@ frame.appendChild(pauseOverlay.el);
 
 const summaryModal = new RunSummaryModal({
   onRetry: (strainId) => {
+    cancelAutoRetry();
     startRun(strainId, false);
   },
   onLab: () => {
+    cancelAutoRetry();
     switchToLab();
+  },
+  onCancelAutoRetry: () => {
+    cancelAutoRetry();
+  },
+  onShare: async (summary) => {
+    const strainName = getStrain(summary.strainId).name;
+    const highestWave = save.highestWaveByStrain[String(summary.strainId)] ?? summary.waveReached;
+    const cert = renderCultureCertificateCanvas(summary, { strainName, highestWave });
+    if (!cert) {
+      toasts.show('Unable to render certificate image.', 'warn', 2000);
+      return;
+    }
+    const result = await shareOrDownloadCertificate(
+      cert,
+      `immunocore-strain${summary.strainId}-w${summary.waveReached}.png`,
+    );
+    if (result === 'shared') {
+      toasts.show('Culture Certificate shared!', 'dna', 1800);
+    } else if (result === 'downloaded') {
+      toasts.show('Culture Certificate saved as PNG!', 'dna', 1800);
+    } else {
+      toasts.show('Share/download unavailable in this browser.', 'warn', 2200);
+    }
   },
 });
 frame.appendChild(summaryModal.el);
@@ -671,16 +982,16 @@ const settingsModal = new SettingsModal({
     sim.showFloatingNumbers = save.settings.showFloatingNumbers;
     sim.reducedParticles = save.settings.reducedParticles;
     sim.setAutoPickPerks(save.settings.autoPickPerks);
-    sfx.setMuted(save.settings.muted);
-    sfx.setVolume(save.settings.volume);
     haptics.setEnabled(save.settings.hapticsEnabled);
     void wakeLock.setEnabled(save.settings.wakeLockEnabled);
-    persistSave(save);
+    syncThemeAndAudio();
+    saveNow();
   },
   getSchemaVersion: () => SAVE_SCHEMA_VERSION,
   isWakeLockSupported,
   isHapticsSupported,
   isAutoPickUnlocked: () => (save.researchLevels.evolutionAutopick ?? 0) >= 1,
+  isAutoReInoculateUnlocked: () => (save.researchLevels.autoReInoculate ?? 0) >= 1,
   isDevInitiallyUnlocked: isDevUrlFlag,
   onExportString: () => exportSaveString(save),
   onImportString: (raw) => {
@@ -706,7 +1017,7 @@ const settingsModal = new SettingsModal({
     save.mutagenBayUnlocked = true;
     save.mutagenSlotsUnlocked = Math.max(1, save.mutagenSlotsUnlocked);
     save.plasmids += 100;
-    persistSave(save);
+    saveNow();
     sfx.playResponse();
     toasts.show('Dev: Mutagen Bay Unlocked (+100 🧪)', 'plasmid', 2600);
     labView.render(save);
@@ -717,32 +1028,39 @@ const settingsModal = new SettingsModal({
   onClose: () => {
     if (mode === 'run' && sim.running && !sim.ended && !shouldKeepPausedAfterSubModal()) {
       sim.paused = false;
+      syncAmbientMood();
     }
   },
 });
 frame.appendChild(settingsModal.el);
 frame.appendChild(draftModal.el);
 frame.appendChild(codexModal.el);
+frame.appendChild(targetMatrixModal.el);
+frame.appendChild(incubationModal.el);
 frame.appendChild(crisprModal.el);
+frame.appendChild(onboardingGuide.el);
 frame.appendChild(pwaBanner.el);
 frame.appendChild(oledDimmer.el);
 frame.appendChild(toasts.el);
 
 function applyLoadedSave(next: SaveData): void {
   save = next;
+  cancelAutoRetry();
   sim.showFloatingNumbers = save.settings.showFloatingNumbers;
   sim.reducedParticles = save.settings.reducedParticles;
   sim.setAutoPickPerks(save.settings.autoPickPerks);
-  sfx.setMuted(save.settings.muted);
-  sfx.setVolume(save.settings.volume);
   haptics.setEnabled(save.settings.hapticsEnabled);
   void wakeLock.setEnabled(save.settings.wakeLockEnabled);
   settingsModal.syncControls();
   mutagenModal.hide();
   draftModal.hide();
   codexModal.hide();
+  targetMatrixModal.hide();
+  incubationModal.hide();
   crisprModal.hide();
   oledDimmer.hide();
+  onboardingGuide.hide();
+  syncThemeAndAudio();
   if (mode === 'run') {
     sim.ended = true;
     sim.running = false;
@@ -762,8 +1080,9 @@ function buyGenomeStat(id: StatId, mult: BuyMultiplier): void {
 
   save.dna -= info.totalCost;
   save.genomeLevels[id] = level + info.count;
-  persistSave(save);
+  saveNow();
   sfx.playUpgrade();
+  advanceOnboardingFrom(1);
   labView.render(save);
 }
 
@@ -772,9 +1091,10 @@ function unlockTrait(id: TraitId): void {
   if (save.unlockedTraits[id] || save.dna < trait.unlockCostDna) return;
   save.dna -= trait.unlockCostDna;
   save.unlockedTraits[id] = true;
-  persistSave(save);
+  saveNow();
   sfx.playResponse();
   toasts.show(`Unlocked: ${trait.name}!`, 'dna', 2400);
+  advanceOnboardingFrom(1);
   labView.render(save);
 }
 
@@ -787,9 +1107,10 @@ function buyResearch(id: ResearchId): void {
 
   save.dna -= cost;
   save.researchLevels[id] = lvl + 1;
-  persistSave(save);
+  saveNow();
   sfx.playUpgrade();
   toasts.show(`${def.name} Lv ${lvl + 1}`, 'dna', 1800);
+  advanceOnboardingFrom(1);
   labView.render(save);
 }
 
@@ -802,34 +1123,42 @@ function buyResponse(id: ResponseId): void {
 
   save.dna -= cost;
   save.responseLevels[id] = lvl + 1;
-  persistSave(save);
+  saveNow();
   sfx.playResponse();
   toasts.show(lvl === 0 ? `Unlocked: ${def.name}!` : `${def.name} Lv ${lvl + 1}`, 'dna', 2200);
+  advanceOnboardingFrom(1);
   labView.render(save);
 }
 
 function switchToLab(): void {
   mode = 'lab';
+  cancelAutoRetry();
   sim.running = false;
   sim.paused = false;
   oledDimmer.hide();
   draftModal.hide();
   codexModal.hide();
+  targetMatrixModal.hide();
   void wakeLock.setActive(false);
   runScreen.classList.add('hidden');
   labView.show();
   labView.render(save);
+  syncOnboardingHint();
+  syncAmbientMood();
 }
 
 function startRun(strainId: number, resume: boolean): void {
   mode = 'run';
+  cancelAutoRetry();
   save.selectedStrain = strainId;
   lastBossSonarMs = 0;
   dimmerUiTimer = 0;
   oledDimmer.hide();
   draftModal.hide();
   codexModal.hide();
+  targetMatrixModal.hide();
   mutagenModal.hide();
+  summaryModal.hide();
   labView.hide();
   runScreen.classList.remove('hidden');
   renderer.resize();
@@ -839,7 +1168,7 @@ function startRun(strainId: number, resume: boolean): void {
   if (!resume) {
     save.activeRun = null;
   }
-  persistSave(save);
+  saveNow();
 
   sim.startRun({
     strainId,
@@ -851,6 +1180,10 @@ function startRun(strainId: number, resume: boolean): void {
     claimedMilestones: save.claimedMilestones,
     mutagenBayAlreadyUnlocked: isMutagenBayUnlocked(save),
     targetingPriority: save.settings.targetingPriority,
+    targetPriorityQueue: save.settings.targetPriorityQueue,
+    codex: save.codex,
+    phenotype: save.selectedPhenotype,
+    pressureModifiers: strainId === 5 ? save.pressureModifiers : [],
     previousHighestWave: save.highestWaveByStrain[String(strainId)] ?? 0,
     unlockedStrainsCount: save.unlockedStrains,
     autoPickPerks: save.settings.autoPickPerks,
@@ -859,26 +1192,185 @@ function startRun(strainId: number, resume: boolean): void {
     snapshot,
   });
 
+  syncOnboardingHint();
   void wakeLock.setActive(true);
+  syncAmbientMood();
   hud.update(sim, save.dna);
   deck.update(sim);
 }
+
+function persistBeforeUnload(): void {
+  if (mode === 'run' && sim.running && !sim.ended) {
+    sim.flushCodexUpdates(save.codex);
+    save.activeRun = sim.createSnapshot();
+  }
+  saveNow();
+}
+
+window.addEventListener('pagehide', persistBeforeUnload);
+window.addEventListener('beforeunload', persistBeforeUnload);
 
 document.addEventListener('visibilitychange', () => {
   if (document.hidden && mode === 'run' && sim.running && !sim.ended) {
     oledDimmer.hide();
     sim.flushCodexUpdates(save.codex);
     save.activeRun = sim.createSnapshot();
-    persistSave(save);
+    saveNow();
     if (!sim.paused) {
       sim.paused = true;
       pauseOverlay.show('Auto-paused while app was in the background.', getPauseLoadout());
     }
   }
+  syncAmbientMood();
 });
 
-// Initialize on Genome Lab screen
+window.addEventListener('keydown', (e) => {
+  const target = e.target as HTMLElement | null;
+  if (
+    target &&
+    (target.tagName === 'INPUT' ||
+      target.tagName === 'TEXTAREA' ||
+      target.tagName === 'SELECT' ||
+      target.isContentEditable)
+  ) {
+    return;
+  }
+
+  if (e.key === 'Escape') {
+    if (autoRetryCountdown > 0) {
+      cancelAutoRetry();
+      return;
+    }
+    if (targetMatrixModal.isVisible()) {
+      targetMatrixModal.hide();
+      if (mode === 'run' && sim.running && !sim.ended && !shouldKeepPausedAfterSubModal()) {
+        sim.paused = false;
+        syncAmbientMood();
+      }
+      return;
+    }
+    if (codexModal.isVisible()) {
+      codexModal.hide();
+      if (mode === 'run' && sim.running && !sim.ended && !shouldKeepPausedAfterSubModal()) {
+        sim.paused = false;
+        syncAmbientMood();
+      }
+      return;
+    }
+    if (settingsModal.isVisible()) {
+      settingsModal.hide();
+      if (mode === 'run' && sim.running && !sim.ended && !shouldKeepPausedAfterSubModal()) {
+        sim.paused = false;
+        syncAmbientMood();
+      }
+      return;
+    }
+    if (mutagenModal.isVisible()) {
+      mutagenModal.hide();
+      labView.render(save);
+      return;
+    }
+    if (crisprModal.isVisible()) {
+      crisprModal.hide();
+      return;
+    }
+    if (oledDimmer.isActive()) {
+      oledDimmer.hide();
+      syncAmbientMood();
+      return;
+    }
+    if (pauseOverlay.isVisible()) {
+      pauseOverlay.hide();
+      if (!shouldKeepPausedAfterSubModal()) {
+        sim.paused = false;
+        syncAmbientMood();
+      }
+    }
+    return;
+  }
+
+  const lower = e.key.toLowerCase();
+
+  if (lower === 'c' && autoRetryCountdown > 0) {
+    cancelAutoRetry();
+    return;
+  }
+
+  if (mode === 'lab') {
+    if (lower === 'e' && !settingsModal.isVisible() && !mutagenModal.isVisible()) {
+      sfx.playUpgrade();
+      codexModal.show('specimens');
+    }
+    return;
+  }
+
+  if (mode !== 'run' || sim.ended) return;
+
+  if (e.code === 'Space') {
+    e.preventDefault();
+    if (oledDimmer.isActive() || settingsModal.isVisible() || draftModal.isVisible() || targetMatrixModal.isVisible() || codexModal.isVisible()) {
+      return;
+    }
+    if (pauseOverlay.isVisible()) {
+      pauseOverlay.hide();
+      sim.paused = false;
+      syncAmbientMood();
+    } else {
+      sim.paused = true;
+      sim.flushCodexUpdates(save.codex);
+      save.activeRun = sim.createSnapshot();
+      saveNow();
+      syncAmbientMood();
+      pauseOverlay.show(undefined, getPauseLoadout());
+    }
+  } else if (e.key === '1') {
+    deck.setTab('antibodies');
+  } else if (e.key === '2') {
+    deck.setTab('membrane');
+  } else if (e.key === '3') {
+    deck.setTab('metabolism');
+  } else if (lower === 's') {
+    const spd = sim.cycleGameSpeed();
+    sfx.playUpgrade();
+    haptics.tap();
+    toasts.show(`Speed: ${spd}x`, 'info', 900);
+    advanceOnboardingFrom(2);
+    hud.update(sim, save.dna);
+  } else if (lower === 'd') {
+    if (oledDimmer.isActive()) {
+      oledDimmer.hide();
+    } else {
+      pauseOverlay.hide();
+      sim.paused = false;
+      dimmerUiTimer = 0;
+      oledDimmer.show(sim, save.dna);
+    }
+    syncAmbientMood();
+  } else if (lower === 'e') {
+    if (codexModal.isVisible()) {
+      codexModal.hide();
+      if (!shouldKeepPausedAfterSubModal()) {
+        sim.paused = false;
+        syncAmbientMood();
+      }
+    } else {
+      sim.paused = true;
+      syncAmbientMood();
+      sfx.playUpgrade();
+      codexModal.show('specimens');
+    }
+  }
+});
+
+// Apply persisted theme/audio settings and initialize on Genome Lab screen
+syncThemeAndAudio();
 switchToLab();
+
+if (bootOfflineReport) {
+  incubationModal.show(bootOfflineReport);
+} else {
+  saveNow();
+}
 
 let lastTime = performance.now();
 let uiTimer = 0;
@@ -889,9 +1381,22 @@ function loop(now: number): void {
   const frameDt = Math.min(0.1, Math.max(0, (now - lastTime) / 1000));
   lastTime = now;
 
+  if (autoRetryCountdown > 0 && summaryModal.isVisible()) {
+    autoRetryCountdown = Math.max(0, autoRetryCountdown - frameDt);
+    if (autoRetryCountdown <= 0) {
+      const targetStrain = autoRetryStrainId;
+      summaryModal.clearAutoRetry();
+      summaryModal.hide();
+      startRun(targetStrain, false);
+      return;
+    }
+    summaryModal.updateAutoRetry(autoRetryCountdown, AUTO_RETRY_TOTAL_SEC);
+  }
+
   if (mode === 'run') {
     sim.setSpawnRadius(renderer.getWorldRadiusBounds());
     sim.advanceFrame(frameDt);
+    syncAmbientMood();
 
     // Wall-clock Boss Sonar pulse (immune to 6x game speed)
     if (!sim.paused && !sim.ended && sim.getActiveBoss()) {

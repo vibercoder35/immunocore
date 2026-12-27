@@ -2,8 +2,12 @@ import type { Simulation } from '../engine/simulation';
 import { BIOFILM_AURA_RADIUS } from '../data/strains';
 import { CORE_RADIUS } from '../engine/simulation';
 import {
+  drawBreachCorridor,
   drawDetectionPerimeter,
+  drawHijackedDrone,
   drawImmuneCore,
+  drawNetZone,
+  drawNutrientBloom,
   drawOrbitingTCells,
   drawPathogen,
   drawProjectile,
@@ -44,6 +48,7 @@ function mixNeutralHex(neutralGray: number, rgb: [number, number, number], t: nu
 }
 
 export class ArenaRenderer {
+  public colorblindMode = false;
   private readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
   private readonly bokehBack: BokehDot[] = [];
@@ -87,6 +92,24 @@ export class ArenaRenderer {
     const halfW = this.width / 2 / this.worldScale;
     const halfH = this.height / 2 / this.worldScale;
     return Math.hypot(halfW, halfH) + 22;
+  }
+
+  public screenToWorld(clientX: number, clientY: number): { x: number; y: number } | null {
+    if (!Number.isFinite(clientX) || !Number.isFinite(clientY) || this.worldScale <= 0) {
+      return null;
+    }
+    const rect =
+      typeof this.canvas.getBoundingClientRect === 'function'
+        ? this.canvas.getBoundingClientRect()
+        : { left: 0, top: 0, width: this.width, height: this.height };
+    const localX = clientX - rect.left;
+    const localY = clientY - rect.top;
+    const cx = this.width / 2;
+    const cy = this.height * 0.52;
+    return {
+      x: (localX - cx) / this.worldScale,
+      y: (localY - cy) / this.worldScale,
+    };
   }
 
   private initBokeh(): void {
@@ -236,6 +259,18 @@ export class ArenaRenderer {
     ctx.translate(cx + shakeX, cy + shakeY);
     ctx.scale(this.worldScale, this.worldScale);
 
+    // Breach Corridor telegraphed surge arc (under detection perimeter)
+    if (sim.breachCorridor?.active) {
+      drawBreachCorridor(
+        ctx,
+        sim.breachCorridor,
+        detRange,
+        sim.spawnRadius,
+        this.ambientTime,
+        this.colorblindMode,
+      );
+    }
+
     // Detection perimeter range ring (with Cryo-Viscosity frost halo if active)
     drawDetectionPerimeter(
       ctx,
@@ -282,6 +317,13 @@ export class ArenaRenderer {
       ctx.restore();
     }
 
+    // Neutrophil NET snare zones (under pathogens)
+    if (Array.isArray(sim.netZones)) {
+      for (let i = 0; i < sim.netZones.length; i++) {
+        drawNetZone(ctx, sim.netZones[i], this.ambientTime);
+      }
+    }
+
     // Orbiting T-Cells (base trait + T-Cell Overdrive Mutagen)
     if (sim.stats.orbitingTCells > 0) {
       drawOrbitingTCells(
@@ -312,12 +354,26 @@ export class ArenaRenderer {
 
     // Pathogens
     for (let i = 0; i < sim.pathogens.active.length; i++) {
-      drawPathogen(ctx, sim.pathogens.active[i]);
+      drawPathogen(ctx, sim.pathogens.active[i], this.colorblindMode);
+    }
+
+    // Nutrient Blooms (pulsing tap/slice orbs above pathogens)
+    if (Array.isArray(sim.blooms)) {
+      for (let i = 0; i < sim.blooms.length; i++) {
+        drawNutrientBloom(ctx, sim.blooms[i], this.ambientTime, this.colorblindMode);
+      }
     }
 
     // Projectiles (antibodies & acid vesicles)
     for (let i = 0; i < sim.projectiles.active.length; i++) {
       drawProjectile(ctx, sim.projectiles.active[i]);
+    }
+
+    // Bacteriophage Hijack homing drones
+    if (Array.isArray(sim.hijackedDrones)) {
+      for (let i = 0; i < sim.hijackedDrones.length; i++) {
+        drawHijackedDrone(ctx, sim.hijackedDrones[i], this.ambientTime);
+      }
     }
 
     // Symbiotic Shield outer plasma barrier (while shield HP > 0)
@@ -335,6 +391,8 @@ export class ArenaRenderer {
       hasSpikes: Boolean(sim.unlockedTraits.antigenSpikes && sim.stats.antigenSpikes > 0),
       adrenalineActive: sim.adrenalineTimer > 0,
       mitosisActive: sim.mitosisInvulnTimer > 0,
+      phenotype: sim.phenotype,
+      colorblind: this.colorblindMode,
     });
 
     // Floating damage / crit numbers
@@ -359,6 +417,28 @@ export class ArenaRenderer {
 
     // 4. Foreground subtle drift dust
     this.drawBokehLayer(ctx, this.bokehFront, safeDt);
+
+    // 4b. 3s Boss Arrival peripheral warning pulse
+    const bossCd = typeof sim.getBossIncomingCountdown === 'function' ? sim.getBossIncomingCountdown() : 0;
+    if (bossCd > 0) {
+      const warnPulse = 0.5 + 0.5 * Math.sin(this.ambientTime * 10);
+      const wAlpha = (0.14 + warnPulse * 0.16).toFixed(3);
+      const wGrad = ctx.createRadialGradient(
+        cx,
+        cy,
+        Math.min(this.width, this.height) * 0.34,
+        cx,
+        cy,
+        Math.max(this.width, this.height) * 0.62,
+      );
+      wGrad.addColorStop(0, 'rgba(255, 71, 105, 0)');
+      wGrad.addColorStop(
+        1,
+        this.colorblindMode ? `rgba(213, 94, 0, ${wAlpha})` : `rgba(255, 71, 105, ${wAlpha})`,
+      );
+      ctx.fillStyle = wGrad;
+      ctx.fillRect(0, 0, this.width, this.height);
+    }
 
     // 5. Cellular Mitosis brief full-screen golden radial flash
     if (sim.mitosisFlash > 0.01) {
@@ -385,6 +465,8 @@ export class ArenaRenderer {
     const list = sim.pathogens.active;
     const len = list.length;
     const pulse = 0.5 + 0.5 * Math.sin(this.ambientTime * 2.8);
+    const auraR =
+      typeof sim.getBiofilmAuraRadius === 'function' ? sim.getBiofilmAuraRadius() : BIOFILM_AURA_RADIUS;
 
     // Loop A: Biofilm projected DR fields (bottom-most aura layer)
     for (let i = 0; i < len; i++) {
@@ -392,18 +474,18 @@ export class ArenaRenderer {
       if (!p || p.type !== 'biofilm') continue;
       if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
 
-      const grad = ctx.createRadialGradient(p.x, p.y, 4, p.x, p.y, BIOFILM_AURA_RADIUS);
+      const grad = ctx.createRadialGradient(p.x, p.y, 4, p.x, p.y, auraR);
       grad.addColorStop(0, 'rgba(94, 230, 168, 0.015)');
       grad.addColorStop(0.7, 'rgba(94, 230, 168, 0.075)');
       grad.addColorStop(1, 'rgba(94, 230, 168, 0.13)');
       ctx.fillStyle = grad;
       ctx.beginPath();
-      ctx.arc(p.x, p.y, BIOFILM_AURA_RADIUS, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, auraR, 0, Math.PI * 2);
       ctx.fill();
 
       ctx.save();
       ctx.beginPath();
-      ctx.arc(p.x, p.y, BIOFILM_AURA_RADIUS, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, auraR, 0, Math.PI * 2);
       ctx.setLineDash([6, 6]);
       ctx.lineDashOffset = -this.ambientTime * 12;
       ctx.strokeStyle = `rgba(94, 230, 168, ${(0.34 + pulse * 0.14).toFixed(3)})`;
@@ -413,7 +495,7 @@ export class ArenaRenderer {
       ctx.restore();
 
       ctx.beginPath();
-      ctx.arc(p.x, p.y, BIOFILM_AURA_RADIUS * 0.72, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, auraR * 0.72, 0, Math.PI * 2);
       ctx.strokeStyle = 'rgba(125, 249, 194, 0.11)';
       ctx.lineWidth = 1;
       ctx.stroke();

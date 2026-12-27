@@ -4,8 +4,10 @@ import type {
   CombatTelemetry,
   EquippedMutagenState,
   GameSettings,
+  OfflineIncubationReport,
   PerkId,
   RunSummary,
+  TargetPriorityRule,
 } from '../data/types';
 import { CRISPR_RESPEC_PLASMID_COST } from '../data/upgrades';
 import { renderAutopsyHtml } from './autopsy';
@@ -197,12 +199,18 @@ export class PauseOverlay {
 export interface RunSummaryCallbacks {
   onRetry: (strainId: number) => void;
   onLab: () => void;
+  onShare?: (summary: RunSummary) => void;
+  onCancelAutoRetry?: () => void;
 }
 
 export class RunSummaryModal {
   public readonly el: HTMLElement;
   private readonly bodyEl: HTMLElement;
+  private readonly autoRetryBar: HTMLElement;
+  private readonly autoRetryText: HTMLElement;
+  private readonly autoRetryFill: HTMLElement;
   private lastStrainId = 1;
+  private lastSummary: RunSummary | null = null;
 
   constructor(callbacks: RunSummaryCallbacks) {
     this.el = document.createElement('div');
@@ -212,8 +220,18 @@ export class RunSummaryModal {
       <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="summary-title">
         <div class="modal-header">
           <h2 class="modal-title" id="summary-title">Membrane Breached</h2>
+          <button type="button" class="btn-secondary summary-share-btn" id="summary-share-btn">Share PNG</button>
         </div>
         <div class="modal-body" id="summary-body"></div>
+        <div class="summary-autoretry-bar hidden" id="summary-autoretry-bar">
+          <div class="summary-autoretry-head">
+            <span id="summary-autoretry-text">Auto-Re-Inoculating in 5s…</span>
+            <button type="button" class="auto-mode-btn" id="summary-autoretry-cancel">Cancel</button>
+          </div>
+          <div class="wave-progress-track">
+            <div class="wave-progress-fill" id="summary-autoretry-fill"></div>
+          </div>
+        </div>
         <div class="modal-footer">
           <button type="button" class="btn-secondary" style="flex:1" id="summary-lab-btn">Genome Lab</button>
           <button type="button" class="btn-primary" style="flex:1.15" id="summary-retry-btn">Retry Strain</button>
@@ -222,18 +240,51 @@ export class RunSummaryModal {
     `;
 
     this.bodyEl = this.el.querySelector('#summary-body')!;
+    this.autoRetryBar = this.el.querySelector('#summary-autoretry-bar')!;
+    this.autoRetryText = this.el.querySelector('#summary-autoretry-text')!;
+    this.autoRetryFill = this.el.querySelector('#summary-autoretry-fill')!;
+
+    this.el.querySelector('#summary-share-btn')!.addEventListener('click', () => {
+      if (this.lastSummary) callbacks.onShare?.(this.lastSummary);
+    });
+    this.el.querySelector('#summary-autoretry-cancel')!.addEventListener('click', () => {
+      this.clearAutoRetry();
+      callbacks.onCancelAutoRetry?.();
+    });
     this.el.querySelector('#summary-lab-btn')!.addEventListener('click', () => {
+      this.clearAutoRetry();
+      callbacks.onCancelAutoRetry?.();
       this.hide();
       callbacks.onLab();
     });
     this.el.querySelector('#summary-retry-btn')!.addEventListener('click', () => {
+      this.clearAutoRetry();
+      callbacks.onCancelAutoRetry?.();
       this.hide();
       callbacks.onRetry(this.lastStrainId);
     });
   }
 
+  public updateAutoRetry(remainingSec: number, totalSec = 5): void {
+    if (!Number.isFinite(remainingSec) || remainingSec <= 0) {
+      this.clearAutoRetry();
+      return;
+    }
+    this.autoRetryBar.classList.remove('hidden');
+    this.autoRetryText.textContent = `Auto-Re-Inoculating in ${Math.ceil(remainingSec)}s…`;
+    const pct = Math.max(0, Math.min(100, (1 - remainingSec / Math.max(0.1, totalSec)) * 100));
+    this.autoRetryFill.style.width = `${pct.toFixed(1)}%`;
+  }
+
+  public clearAutoRetry(): void {
+    this.autoRetryBar.classList.add('hidden');
+    this.autoRetryFill.style.width = '0%';
+  }
+
   public show(summary: RunSummary): void {
     this.lastStrainId = summary.strainId;
+    this.lastSummary = summary;
+    this.clearAutoRetry();
     const badges: string[] = [`<span class="badge-pill">Strain ${summary.strainId}</span>`];
     if (summary.isNewRecord) badges.push(`<span class="badge-pill gold">New Record</span>`);
     if (summary.unlockedStrainId) {
@@ -306,7 +357,12 @@ export class RunSummaryModal {
   }
 
   public hide(): void {
+    this.clearAutoRetry();
     this.el.classList.add('hidden');
+  }
+
+  public isVisible(): boolean {
+    return !this.el.classList.contains('hidden');
   }
 }
 
@@ -317,6 +373,7 @@ export interface SettingsModalCallbacks {
   isWakeLockSupported?: () => boolean;
   isHapticsSupported?: () => boolean;
   isAutoPickUnlocked?: () => boolean;
+  isAutoReInoculateUnlocked?: () => boolean;
   isDevInitiallyUnlocked?: () => boolean;
   onExportString?: () => string;
   onImportString?: (raw: string) => { ok: boolean; message: string };
@@ -335,9 +392,14 @@ export class SettingsModal {
   private readonly floatBtn: HTMLButtonElement;
   private readonly reducedBtn: HTMLButtonElement;
   private readonly muteBtn: HTMLButtonElement;
+  private readonly ambientBtn: HTMLButtonElement;
+  private readonly ambientVolSlider: HTMLInputElement;
+  private readonly dpsRatioBtn: HTMLButtonElement;
+  private readonly colorblindBtn: HTMLButtonElement;
   private readonly wakeLockBtn: HTMLButtonElement;
   private readonly hapticsBtn: HTMLButtonElement;
   private readonly autoPickBtn: HTMLButtonElement;
+  private readonly autoReInocBtn: HTMLButtonElement;
   private readonly volSlider: HTMLInputElement;
   private readonly textarea: HTMLTextAreaElement;
   private readonly statusEl: HTMLElement;
@@ -381,6 +443,20 @@ export class SettingsModal {
             </div>
             <div class="setting-row">
               <div>
+                <div class="setting-label">DPS / Wave HP Ratio Pill</div>
+                <div class="setting-hint">Show live pacing pill below HUD</div>
+              </div>
+              <button type="button" class="toggle-btn" id="opt-dpsratio">ON</button>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-label">High-Contrast Colorblind Mode</div>
+                <div class="setting-hint">Distinct microbe shape markers &amp; palette</div>
+              </div>
+              <button type="button" class="toggle-btn" id="opt-colorblind">OFF</button>
+            </div>
+            <div class="setting-row">
+              <div>
                 <div class="setting-label">Synth Audio</div>
                 <div class="setting-hint">Web Audio API procedural SFX</div>
               </div>
@@ -391,6 +467,19 @@ export class SettingsModal {
                 <div class="setting-label">SFX Volume</div>
               </div>
               <input type="range" class="volume-slider" id="opt-volume" min="0" max="1" step="0.05" value="0.5" aria-label="SFX volume" />
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-label">Ambient Hydrophone Bed</div>
+                <div class="setting-hint">Subtle dark-field breath drone</div>
+              </div>
+              <button type="button" class="toggle-btn" id="opt-ambient">OFF</button>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-label">Ambient Volume</div>
+              </div>
+              <input type="range" class="volume-slider" id="opt-ambient-volume" min="0" max="1" step="0.05" value="0.25" aria-label="Ambient volume" />
             </div>
             <div class="setting-row">
               <div>
@@ -412,6 +501,13 @@ export class SettingsModal {
                 <div class="setting-hint">Requires Adaptive Autopilot Research</div>
               </div>
               <button type="button" class="toggle-btn" id="opt-autopick">LOCKED</button>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-label">Auto-Re-Inoculate Loop</div>
+                <div class="setting-hint">Auto-retry 5s after breach (Research)</div>
+              </div>
+              <button type="button" class="toggle-btn" id="opt-autoreinoculate">LOCKED</button>
             </div>
           </div>
 
@@ -437,10 +533,15 @@ export class SettingsModal {
 
     this.floatBtn = this.el.querySelector('#opt-floating')!;
     this.reducedBtn = this.el.querySelector('#opt-reduced')!;
+    this.dpsRatioBtn = this.el.querySelector('#opt-dpsratio')!;
+    this.colorblindBtn = this.el.querySelector('#opt-colorblind')!;
     this.muteBtn = this.el.querySelector('#opt-mute')!;
+    this.ambientBtn = this.el.querySelector('#opt-ambient')!;
+    this.ambientVolSlider = this.el.querySelector('#opt-ambient-volume')!;
     this.wakeLockBtn = this.el.querySelector('#opt-wakelock')!;
     this.hapticsBtn = this.el.querySelector('#opt-haptics')!;
     this.autoPickBtn = this.el.querySelector('#opt-autopick')!;
+    this.autoReInocBtn = this.el.querySelector('#opt-autoreinoculate')!;
     this.volSlider = this.el.querySelector('#opt-volume')!;
     this.textarea = this.el.querySelector('#save-json-area')!;
     this.statusEl = this.el.querySelector('#save-status')!;
@@ -466,10 +567,32 @@ export class SettingsModal {
       this.syncControls();
     });
 
+    this.dpsRatioBtn.addEventListener('click', () => {
+      const next = !callbacks.getSettings().showDpsRatio;
+      callbacks.onUpdateSettings({ showDpsRatio: next });
+      this.syncControls();
+    });
+
+    this.colorblindBtn.addEventListener('click', () => {
+      const next = !callbacks.getSettings().colorblindMode;
+      callbacks.onUpdateSettings({ colorblindMode: next });
+      this.syncControls();
+    });
+
     this.muteBtn.addEventListener('click', () => {
       const nextMuted = !callbacks.getSettings().muted;
       callbacks.onUpdateSettings({ muted: nextMuted });
       this.syncControls();
+    });
+
+    this.ambientBtn.addEventListener('click', () => {
+      const next = !callbacks.getSettings().ambientEnabled;
+      callbacks.onUpdateSettings({ ambientEnabled: next });
+      this.syncControls();
+    });
+
+    this.ambientVolSlider.addEventListener('input', () => {
+      callbacks.onUpdateSettings({ ambientVolume: Number(this.ambientVolSlider.value) });
     });
 
     this.wakeLockBtn.addEventListener('click', () => {
@@ -490,6 +613,13 @@ export class SettingsModal {
       if (this.callbacks.isAutoPickUnlocked?.() === false) return;
       const next = !callbacks.getSettings().autoPickPerks;
       callbacks.onUpdateSettings({ autoPickPerks: next });
+      this.syncControls();
+    });
+
+    this.autoReInocBtn.addEventListener('click', () => {
+      if (this.callbacks.isAutoReInoculateUnlocked?.() === false) return;
+      const next = !callbacks.getSettings().autoReInoculate;
+      callbacks.onUpdateSettings({ autoReInoculate: next });
       this.syncControls();
     });
 
@@ -590,9 +720,16 @@ export class SettingsModal {
     this.floatBtn.classList.toggle('on', s.showFloatingNumbers);
     this.reducedBtn.textContent = s.reducedParticles ? 'ON' : 'OFF';
     this.reducedBtn.classList.toggle('on', s.reducedParticles);
+    this.dpsRatioBtn.textContent = s.showDpsRatio ? 'ON' : 'OFF';
+    this.dpsRatioBtn.classList.toggle('on', s.showDpsRatio);
+    this.colorblindBtn.textContent = s.colorblindMode ? 'ON' : 'OFF';
+    this.colorblindBtn.classList.toggle('on', s.colorblindMode);
     this.muteBtn.textContent = s.muted ? 'MUTED' : 'ON';
     this.muteBtn.classList.toggle('on', !s.muted);
     this.volSlider.value = String(s.volume);
+    this.ambientBtn.textContent = s.ambientEnabled ? 'ON' : 'OFF';
+    this.ambientBtn.classList.toggle('on', s.ambientEnabled);
+    this.ambientVolSlider.value = String(s.ambientVolume);
 
     const wakeSupported = this.callbacks.isWakeLockSupported?.() ?? true;
     this.wakeLockBtn.disabled = !wakeSupported;
@@ -608,6 +745,15 @@ export class SettingsModal {
     this.autoPickBtn.disabled = !autoPickUnlocked;
     this.autoPickBtn.textContent = !autoPickUnlocked ? 'LOCKED' : s.autoPickPerks ? 'ON' : 'OFF';
     this.autoPickBtn.classList.toggle('on', autoPickUnlocked && s.autoPickPerks);
+
+    const autoReInocUnlocked = this.callbacks.isAutoReInoculateUnlocked?.() ?? false;
+    this.autoReInocBtn.disabled = !autoReInocUnlocked;
+    this.autoReInocBtn.textContent = !autoReInocUnlocked
+      ? 'LOCKED'
+      : s.autoReInoculate
+        ? 'ON'
+        : 'OFF';
+    this.autoReInocBtn.classList.toggle('on', autoReInocUnlocked && s.autoReInoculate);
   }
 
   public show(): void {
@@ -701,5 +847,193 @@ export class CrisprConfirmModal {
 
   public isVisible(): boolean {
     return !this.el.classList.contains('hidden');
+  }
+}
+
+export interface IncubationModalCallbacks {
+  onCollect: (report: OfflineIncubationReport) => void;
+}
+
+export class IncubationModal {
+  public readonly el: HTMLElement;
+  private readonly bodyEl: HTMLElement;
+  private pendingReport: OfflineIncubationReport | null = null;
+
+  constructor(callbacks: IncubationModalCallbacks) {
+    this.el = document.createElement('div');
+    this.el.className = 'modal-backdrop hidden';
+    this.el.id = 'incubation-modal';
+    this.el.innerHTML = `
+      <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="incubation-title">
+        <div class="modal-header">
+          <h2 class="modal-title" id="incubation-title">Incubator Synthesis</h2>
+        </div>
+        <div class="modal-body" id="incubation-body"></div>
+        <div class="modal-footer">
+          <button type="button" class="btn-primary" style="flex:1" id="incubation-collect-btn">Collect Culture</button>
+        </div>
+      </div>
+    `;
+    this.bodyEl = this.el.querySelector('#incubation-body')!;
+    this.el.querySelector('#incubation-collect-btn')!.addEventListener('click', () => {
+      const report = this.pendingReport;
+      this.pendingReport = null;
+      this.hide();
+      if (report) callbacks.onCollect(report);
+    });
+  }
+
+  public show(report: OfflineIncubationReport): void {
+    this.pendingReport = report;
+    const elapsedText = formatDuration(report.elapsedSec);
+    const cappedText = formatDuration(report.cappedSec);
+    const wasCapped = report.elapsedSec > report.cappedSec + 1;
+    this.bodyEl.innerHTML = `
+      <p class="modal-subtitle">
+        Your culture synthesized passive yield while offline for <strong>${elapsedText}</strong>${wasCapped ? ` (capped at ${cappedText} / ${report.capHours}h)` : ''} at <strong>${Math.round(report.ratePct)}%</strong> efficiency.
+      </p>
+      <div class="summary-currency-row">
+        <div class="stat-box" style="text-align:center; padding:10px;">
+          <span class="stat-box-label">DNA Synthesized</span>
+          <span class="stat-box-value dna tabular" style="font-size:18px;">🧬 +${formatInt(report.dnaEarned)}</span>
+        </div>
+        <div class="stat-box" style="text-align:center; padding:10px;">
+          <span class="stat-box-label">Plasmids</span>
+          <span class="stat-box-value plasmid tabular" style="font-size:18px;">🧪 +${formatInt(report.plasmidsEarned)}</span>
+        </div>
+      </div>
+    `;
+    this.el.classList.remove('hidden');
+  }
+
+  public hide(): void {
+    this.el.classList.add('hidden');
+  }
+
+  public isVisible(): boolean {
+    return !this.el.classList.contains('hidden');
+  }
+}
+
+const TARGET_RULE_OPTIONS: ReadonlyArray<{ rule: TargetPriorityRule; label: string; desc: string }> = [
+  { rule: 'phage', label: 'Phage', desc: 'Tethered shield/rate siphon' },
+  { rule: 'biofilm', label: 'Biofilm', desc: 'DR aura shield generator' },
+  { rule: 'amoeba', label: 'Amoeba', desc: 'Ranged acid lobber' },
+  { rule: 'boss', label: 'Superbug', desc: 'Boss pathogen priority' },
+  { rule: 'fastest', label: 'Fastest', desc: 'Highest movement speed' },
+  { rule: 'highestHp', label: 'Toughest', desc: 'Highest remaining HP' },
+  { rule: 'closest', label: 'Closest', desc: 'Nearest to Immune Core' },
+];
+
+export interface TargetMatrixCallbacks {
+  onSave: (queue: TargetPriorityRule[]) => void;
+  onClose?: () => void;
+}
+
+export class TargetMatrixModal {
+  public readonly el: HTMLElement;
+  private readonly slotsEl: HTMLElement;
+  private readonly poolEl: HTMLElement;
+  private draft: TargetPriorityRule[] = ['phage', 'biofilm', 'closest'];
+
+  constructor(callbacks: TargetMatrixCallbacks) {
+    this.el = document.createElement('div');
+    this.el.className = 'modal-backdrop hidden';
+    this.el.id = 'target-matrix-modal';
+    this.el.innerHTML = `
+      <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="matrix-title">
+        <div class="modal-header">
+          <h2 class="modal-title" id="matrix-title">Target Priority Matrix</h2>
+          <button type="button" class="hud-btn" id="matrix-close-btn" aria-label="Close Target Matrix">✕</button>
+        </div>
+        <div class="modal-body">
+          <p class="modal-subtitle">Select up to 3 priority rules in order (#1 fired at first).</p>
+          <div class="matrix-slots" id="matrix-slots"></div>
+          <div class="lab-section-label">Available Rules</div>
+          <div class="matrix-pool" id="matrix-pool"></div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn-secondary" style="flex:1" id="matrix-reset-btn">Default</button>
+          <button type="button" class="btn-primary" style="flex:1.2" id="matrix-save-btn">Save Queue</button>
+        </div>
+      </div>
+    `;
+
+    this.slotsEl = this.el.querySelector('#matrix-slots')!;
+    this.poolEl = this.el.querySelector('#matrix-pool')!;
+
+    this.el.querySelector('#matrix-close-btn')!.addEventListener('click', () => {
+      this.hide();
+      callbacks.onClose?.();
+    });
+    this.el.querySelector('#matrix-reset-btn')!.addEventListener('click', () => {
+      this.draft = ['phage', 'biofilm', 'closest'];
+      this.renderDraft();
+    });
+    this.el.querySelector('#matrix-save-btn')!.addEventListener('click', () => {
+      const cleaned: TargetPriorityRule[] = this.draft.length > 0 ? [...this.draft] : ['closest'];
+      callbacks.onSave(cleaned);
+      this.hide();
+      callbacks.onClose?.();
+    });
+  }
+
+  public show(currentQueue: TargetPriorityRule[]): void {
+    this.draft = currentQueue.length > 0 ? [...currentQueue.slice(0, 3)] : ['phage', 'biofilm', 'closest'];
+    this.renderDraft();
+    this.el.classList.remove('hidden');
+  }
+
+  public hide(): void {
+    this.el.classList.add('hidden');
+  }
+
+  public isVisible(): boolean {
+    return !this.el.classList.contains('hidden');
+  }
+
+  private renderDraft(): void {
+    const labelOf = (r: TargetPriorityRule) =>
+      TARGET_RULE_OPTIONS.find((o) => o.rule === r)?.label ?? r;
+
+    this.slotsEl.innerHTML = [0, 1, 2]
+      .map((i) => {
+        const rule = this.draft[i];
+        return `<button type="button" class="matrix-slot-btn${rule ? ' filled' : ''}" data-slot="${i}" ${rule ? '' : 'disabled'}>
+          <span class="matrix-slot-rank">#${i + 1}</span>
+          <span class="matrix-slot-name">${rule ? labelOf(rule) : 'Empty'}</span>
+          ${rule ? '<span class="matrix-slot-x">×</span>' : ''}
+        </button>`;
+      })
+      .join('');
+    this.slotsEl.querySelectorAll<HTMLButtonElement>('.matrix-slot-btn.filled').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.slot);
+        this.draft.splice(idx, 1);
+        this.renderDraft();
+      });
+    });
+
+    this.poolEl.innerHTML = TARGET_RULE_OPTIONS.map((opt) => {
+      const activeIdx = this.draft.indexOf(opt.rule);
+      const isSelected = activeIdx >= 0;
+      const disabled = !isSelected && this.draft.length >= 3;
+      return `<button type="button" class="matrix-rule-btn${isSelected ? ' active' : ''}" data-rule="${opt.rule}" title="${opt.desc}" ${disabled ? 'disabled' : ''}>
+        <strong>${isSelected ? `#${activeIdx + 1} ` : ''}${opt.label}</strong>
+        <span>${opt.desc}</span>
+      </button>`;
+    }).join('');
+    this.poolEl.querySelectorAll<HTMLButtonElement>('.matrix-rule-btn').forEach((btn) => {
+      const rule = btn.dataset.rule as TargetPriorityRule;
+      btn.addEventListener('click', () => {
+        const idx = this.draft.indexOf(rule);
+        if (idx >= 0) {
+          this.draft.splice(idx, 1);
+        } else if (this.draft.length < 3) {
+          this.draft.push(rule);
+        }
+        this.renderDraft();
+      });
+    });
   }
 }

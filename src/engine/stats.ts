@@ -1,10 +1,21 @@
 import { formatNumber, formatStatValue } from '../data/format';
+import { getOfflineIncubatorParams } from '../data/incubator';
+import { computeImmuneMemoryModifiers } from '../data/memory';
 import { computeMutagenModifiers } from '../data/mutagens';
 import { computePerkModifiers } from '../data/perks';
-import { PHAGE_LATCH_MAX_SLOW, PHAGE_LATCH_SLOW_PER_STACK } from '../data/strains';
+import { CORE_PHENOTYPE_MAP } from '../data/phenotypes';
+import {
+  computePressureModifiers,
+  PHAGE_LATCH_MAX_SLOW,
+  PHAGE_LATCH_SLOW_PER_STACK,
+} from '../data/strains';
 import type {
+  BiohazardPressureId,
   ComputedStats,
+  CorePhenotypeId,
   EquippedMutagenState,
+  PathogenCodexEntry,
+  PathogenType,
   PerkId,
   ResearchId,
   StatBreakdown,
@@ -20,11 +31,14 @@ export interface StatsContext {
   researchLevels?: Partial<Record<ResearchId, number>>;
   equippedMutagens?: EquippedMutagenState[];
   activePerks?: Partial<Record<PerkId, number>>;
+  codex?: Partial<Record<PathogenType, PathogenCodexEntry>>;
+  phenotype?: CorePhenotypeId;
+  pressureModifiers?: BiohazardPressureId[];
   adrenalineActive?: boolean;
   adrenalineBoostMult?: number;
 }
 
-export function getPhageSecretionSlow(latchedPhageCount: number): number {
+export function getPhageSecretionSlow(latchedPhageCount: number, phageResist = 0): number {
   if (
     typeof latchedPhageCount !== 'number' ||
     !Number.isFinite(latchedPhageCount) ||
@@ -32,12 +46,16 @@ export function getPhageSecretionSlow(latchedPhageCount: number): number {
   ) {
     return 0;
   }
+  const resist =
+    typeof phageResist === 'number' && Number.isFinite(phageResist)
+      ? Math.max(0, Math.min(0.8, phageResist))
+      : 0;
   const count = Math.floor(latchedPhageCount);
-  return Math.min(PHAGE_LATCH_MAX_SLOW, count * PHAGE_LATCH_SLOW_PER_STACK);
+  return Math.min(PHAGE_LATCH_MAX_SLOW, count * PHAGE_LATCH_SLOW_PER_STACK) * (1 - resist);
 }
 
-export function getPhageSecretionMult(latchedPhageCount: number): number {
-  return 1 - getPhageSecretionSlow(latchedPhageCount);
+export function getPhageSecretionMult(latchedPhageCount: number, phageResist = 0): number {
+  return 1 - getPhageSecretionSlow(latchedPhageCount, phageResist);
 }
 
 export function getTotalLevel(
@@ -64,6 +82,15 @@ export function computeEffectiveStats(ctx: StatsContext): ComputedStats {
   const reinforceLvl = res.membraneReinforcement ?? 0;
   const autoPickLvl = res.evolutionAutopick ?? 0;
   const autonomicLvl = res.autonomicReflex ?? 0;
+  const offlineLvl = res.offlineIncubator ?? 0;
+  const autoReInocLvl = res.autoReInoculate ?? 0;
+
+  const phenotypeId: CorePhenotypeId =
+    ctx.phenotype && ctx.phenotype in CORE_PHENOTYPE_MAP ? ctx.phenotype : 'macrophage';
+  const pheno = CORE_PHENOTYPE_MAP[phenotypeId];
+  const memory = computeImmuneMemoryModifiers(ctx.codex);
+  const pressure = computePressureModifiers(ctx.pressureModifiers);
+  const offline = getOfflineIncubatorParams(offlineLvl);
 
   const lipidBarrierCap = Math.min(85, 65 + reinforceLvl * 4);
   const adrenalineMult = ctx.adrenalineActive ? (ctx.adrenalineBoostMult ?? 1.55) : 1;
@@ -82,11 +109,11 @@ export function computeEffectiveStats(ctx: StatsContext): ComputedStats {
       : 0;
 
   return {
-    cytotoxicity: val('cytotoxicity') * mut.damageMult * perks.damageMult,
-    secretionRate: val('secretionRate') * adrenalineMult * perks.secretionMult,
+    cytotoxicity: val('cytotoxicity') * mut.damageMult * perks.damageMult * pheno.damageMult,
+    secretionRate: val('secretionRate') * adrenalineMult * perks.secretionMult * pheno.secretionMult,
     critChance: Math.max(0, Math.min(95, val('critChance') + perks.critChanceAdd)),
-    critMultiplier: Math.max(1, val('critMultiplier') + perks.critMultAdd),
-    detectionRange: Math.min(232, val('detectionRange')),
+    critMultiplier: Math.max(1, val('critMultiplier') + perks.critMultAdd + pheno.critMultAdd),
+    detectionRange: Math.min(248, val('detectionRange') * pheno.rangeMult),
     multishotChance: Math.min(100, val('multishotChance')),
     multishotTargets: Math.round(val('multishotTargets')),
     bounceChance: Math.min(100, val('bounceChance')),
@@ -94,7 +121,7 @@ export function computeEffectiveStats(ctx: StatsContext): ComputedStats {
     knockbackChance: Math.min(100, val('knockbackChance')),
     knockbackForce: val('knockbackForce'),
     maxIntegrity: Math.max(1, val('maxIntegrity') * perks.maxIntegrityMult),
-    cellularRegen: Math.max(0, val('cellularRegen') * perks.regenMult),
+    cellularRegen: Math.max(0, val('cellularRegen') * perks.regenMult * pressure.regenMult),
     lipidBarrier: Math.max(0, Math.min(lipidBarrierCap, val('lipidBarrier') + perks.lipidBarrierAdd)),
     thickenedWall: val('thickenedWall'),
     antigenSpikes: val('antigenSpikes'),
@@ -108,14 +135,21 @@ export function computeEffectiveStats(ctx: StatsContext): ComputedStats {
     spontaneousMembrane: Math.min(85, val('spontaneousMembrane')),
     spontaneousMetabolism: Math.min(85, val('spontaneousMetabolism')),
     tCellOrbitSpeed: (1.55 + fluxLvl * 0.28) * mut.tCellSpeedMult,
-    globalDnaMult: (1 + helixLvl * 0.15) * mut.dnaMult * perks.dnaMult,
+    globalDnaMult: (1 + helixLvl * 0.15) * mut.dnaMult * perks.dnaMult * pressure.dnaMult,
     startingAtp: primedLvl * 40,
     lipidBarrierCap,
     maxGameSpeed: Math.min(6, 4 + accelLvl),
     targetingUnlocked: targetLvl >= 1,
+    targetMatrixUnlocked: targetLvl >= 2,
     perkAutoPickUnlocked: safeAutoPickLvl >= 1,
     autonomicSlots: Math.min(3, safeAutonomicLvl),
     autonomicCategoryUnlocked: safeAutonomicLvl >= 3,
+    offlineRatePct: offline.ratePct,
+    offlineCapHours: offline.capHours,
+    autoReInoculateUnlocked: autoReInocLvl >= 1,
+    phenotype: phenotypeId,
+    memory,
+    pressure,
     mutagens: mut,
     perks,
   };
@@ -143,6 +177,7 @@ export function computeStatBreakdowns(
   const traits = ctx.unlockedTraits ?? {};
   const mut = computed.mutagens;
   const perks = computed.perks;
+  const pheno = CORE_PHENOTYPE_MAP[computed.phenotype];
   const adrenalineMult = ctx.adrenalineActive ? (ctx.adrenalineBoostMult ?? 1.55) : 1;
   const helixLvl = res.helixAmplification ?? 0;
   const reinforceLvl = res.membraneReinforcement ?? 0;
@@ -151,8 +186,8 @@ export function computeStatBreakdowns(
     typeof rawPhageCount === 'number' && Number.isFinite(rawPhageCount) && rawPhageCount > 0
       ? Math.floor(rawPhageCount)
       : 0;
-  const phageSlow = getPhageSecretionSlow(phageCount);
-  const phageMult = getPhageSecretionMult(phageCount);
+  const phageSlow = getPhageSecretionSlow(phageCount, computed.memory.phageResist);
+  const phageMult = getPhageSecretionMult(phageCount, computed.memory.phageResist);
 
   const buildBaseFactors = (id: StatId): Array<{ source: string; detail: string }> => {
     const def = STAT_MAP[id];
@@ -205,6 +240,9 @@ export function computeStatBreakdowns(
     if (perks.damageMult !== 1) {
       extra.push({ source: 'Adaptive Perks', detail: formatMultFactor(perks.damageMult) });
     }
+    if (pheno.damageMult !== 1) {
+      extra.push({ source: `Phenotype (${pheno.shortName})`, detail: formatMultFactor(pheno.damageMult) });
+    }
     rows.push(makeStatRow('cytotoxicity', extra, computed.cytotoxicity));
   }
 
@@ -216,6 +254,9 @@ export function computeStatBreakdowns(
     }
     if (perks.secretionMult !== 1) {
       extra.push({ source: 'Adaptive Perks', detail: formatMultFactor(perks.secretionMult) });
+    }
+    if (pheno.secretionMult !== 1) {
+      extra.push({ source: `Phenotype (${pheno.shortName})`, detail: formatMultFactor(pheno.secretionMult) });
     }
     if (phageSlow > 0) {
       extra.push({
@@ -253,16 +294,27 @@ export function computeStatBreakdowns(
         detail: formatSignedDelta(perks.critMultAdd, '×', 2),
       });
     }
+    if (pheno.critMultAdd !== 0) {
+      extra.push({
+        source: `Phenotype (${pheno.shortName})`,
+        detail: formatSignedDelta(pheno.critMultAdd, '×', 2),
+      });
+    }
     rows.push(makeStatRow('critMultiplier', extra, computed.critMultiplier));
   }
 
   // 5. Detection Range
   {
     const extra: Array<{ source: string; detail: string }> = [];
-    const rawRange = evaluateStatValue(
-      STAT_MAP.detectionRange,
-      getTotalLevel('detectionRange', g, r),
-    );
+    if (pheno.rangeMult !== 1) {
+      extra.push({
+        source: `Phenotype (${pheno.shortName})`,
+        detail: formatMultFactor(pheno.rangeMult),
+      });
+    }
+    const rawRange =
+      evaluateStatValue(STAT_MAP.detectionRange, getTotalLevel('detectionRange', g, r)) *
+      pheno.rangeMult;
     if (rawRange > 232) {
       extra.push({ source: 'Cap', detail: 'Max 232u' });
     }
@@ -283,6 +335,9 @@ export function computeStatBreakdowns(
     const extra: Array<{ source: string; detail: string }> = [];
     if (perks.regenMult !== 1) {
       extra.push({ source: 'Adaptive Perks', detail: formatMultFactor(perks.regenMult) });
+    }
+    if (computed.pressure.regenMult !== 1) {
+      extra.push({ source: 'Biohazard Pressure', detail: formatMultFactor(computed.pressure.regenMult) });
     }
     rows.push(makeStatRow('cellularRegen', extra, computed.cellularRegen));
   }
@@ -366,6 +421,9 @@ export function computeStatBreakdowns(
     }
     if (perks.dnaMult !== 1) {
       factors.push({ source: 'Adaptive Perks', detail: formatMultFactor(perks.dnaMult) });
+    }
+    if (computed.pressure.dnaMult !== 1) {
+      factors.push({ source: 'Biohazard Pressure', detail: formatMultFactor(computed.pressure.dnaMult) });
     }
     rows.push({
       statId: 'globalDnaMult',

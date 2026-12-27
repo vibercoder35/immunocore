@@ -1,0 +1,314 @@
+// @vitest-environment happy-dom
+import { describe, expect, it, vi } from 'vitest';
+import { createDefaultSave } from '../../src/storage/save';
+import { CodexModal } from '../../src/ui/codex';
+import { HudView } from '../../src/ui/hud';
+import { GenomeLabView } from '../../src/ui/lab';
+import {
+  IncubationModal,
+  RunSummaryModal,
+  SettingsModal,
+  TargetMatrixModal,
+} from '../../src/ui/modals';
+import { MutagenBayModal } from '../../src/ui/mutagens';
+import { OnboardingGuide } from '../../src/ui/onboarding';
+import type { RunSummary } from '../../src/data/types';
+import type { Simulation } from '../../src/engine/simulation';
+
+function makeMockSim(overrides: Partial<Simulation> = {}): Simulation {
+  return {
+    wave: 10,
+    waveProgress: 0.4,
+    strain: { id: 1, name: 'Benign Flora', shortName: 'S1' },
+    atp: 150,
+    dnaEarned: 45,
+    gameSpeed: 2,
+    targetingPriority: 'closest',
+    pendingDrafts: [],
+    responseLevels: {},
+    stats: {
+      targetingUnlocked: true,
+      targetMatrixUnlocked: true,
+      unlockedResponses: [],
+      responseLevels: {},
+      maxHealth: 100,
+    },
+    getActiveBoss: () => null,
+    getWaveProgress: () => 0.4,
+    getBossIncomingCountdown: () => 0,
+    getDpsToWaveHpRatio: () => 1.35,
+    getResponseState: () => ({ cooldown: 0, maxCooldown: 10, ready: false, mode: 'auto', held: false }),
+    isResponseHeldForBoss: () => false,
+    ...overrides,
+  } as unknown as Simulation;
+}
+
+describe('v4 UI Components', () => {
+  it('MutagenBayModal decouples preset select vs load and renders overclock on Lv. 5 cards', () => {
+    const onLoadPreset = vi.fn();
+    const onOverclock = vi.fn();
+    const modal = new MutagenBayModal({
+      onClose: () => {},
+      onUnlockSlot: () => {},
+      onSynthesize: () => null,
+      onToggleEquip: () => {},
+      onLoadPreset,
+      onSavePreset: () => {},
+      onOverclock,
+    });
+
+    const save = createDefaultSave();
+    save.mutagenBayUnlocked = true;
+    save.plasmids = 500;
+    // Max out cytotoxicSurge (15 copies = Lv 5)
+    save.mutagenCopies.cytotoxicSurge = 15;
+    save.mutagenPresets[0] = { name: 'Farm', mutagens: ['cytotoxicSurge'] };
+    save.mutagenPresets[1] = { name: 'Push', mutagens: [] };
+    modal.render(save);
+
+    const presetBtns = Array.from(modal.el.querySelectorAll<HTMLButtonElement>('.mutagen-preset-btn'));
+    const loadBtn = modal.el.querySelector<HTMLButtonElement>('#mutagen-preset-load')!;
+    expect(presetBtns).toHaveLength(3);
+    expect(loadBtn.disabled).toBe(false);
+
+    // Tapping empty Push preset must NOT fire onLoadPreset and must disable Load
+    presetBtns[1].click();
+    expect(onLoadPreset).not.toHaveBeenCalled();
+    expect(loadBtn.disabled).toBe(true);
+
+    // Tapping populated Farm preset still does not auto-load; clicking Load fires it
+    presetBtns[0].click();
+    expect(onLoadPreset).not.toHaveBeenCalled();
+    expect(loadBtn.disabled).toBe(false);
+    loadBtn.click();
+    expect(onLoadPreset).toHaveBeenCalledWith(0);
+
+    // Lv. 5 card renders Overclock button
+    const ocBtn = modal.el.querySelector<HTMLButtonElement>(
+      '.mutagen-overclock-btn[data-mutagen-id="cytotoxicSurge"]',
+    );
+    expect(ocBtn).not.toBeNull();
+    expect(ocBtn!.disabled).toBe(false);
+    ocBtn!.click();
+    expect(onOverclock).toHaveBeenCalledWith('cytotoxicSurge');
+  });
+
+  it('GenomeLabView renders 3 phenotypes, keeps 1 header button, and gates Strain 5 pressure strip', () => {
+    const onSelectPhenotype = vi.fn();
+    const onTogglePressure = vi.fn();
+    const view = new GenomeLabView({
+      onStartRun: () => {},
+      onSelectStrain: () => {},
+      onSelectPhenotype,
+      onTogglePressure,
+      onBuyGenomeStat: () => {},
+      onUnlockTrait: () => {},
+      onOpenSettings: () => {},
+      onOpenMutagenBay: () => {},
+    });
+
+    const save = createDefaultSave();
+    save.unlockedStrains = 4;
+    save.selectedStrain = 4;
+    view.render(save);
+
+    expect(view.el.querySelectorAll('.lab-header-right button')).toHaveLength(1);
+    const phenoBtns = view.el.querySelectorAll<HTMLButtonElement>('.phenotype-btn');
+    expect(phenoBtns).toHaveLength(3);
+    expect(view.el.querySelector('#pressure-strip')!.classList.contains('hidden')).toBe(true);
+
+    phenoBtns[1].click();
+    expect(onSelectPhenotype).toHaveBeenCalledWith('neutrophil');
+
+    // Unlock Strain 5 and select it -> pressure strip appears
+    save.unlockedStrains = 5;
+    save.selectedStrain = 5;
+    view.render(save);
+    const pressureStrip = view.el.querySelector('#pressure-strip')!;
+    expect(pressureStrip.classList.contains('hidden')).toBe(false);
+    const chips = pressureStrip.querySelectorAll<HTMLButtonElement>('.pressure-chip');
+    expect(chips.length).toBeGreaterThanOrEqual(4);
+    chips[0].click();
+    expect(onTogglePressure).toHaveBeenCalledTimes(1);
+  });
+
+  it('HudView keeps 3 buttons in .hud-row, toggles DPS ratio pill, and gates Target Matrix button', () => {
+    const onOpenTargetMatrix = vi.fn();
+    const hud = new HudView({
+      onCycleSpeed: () => {},
+      onPause: () => {},
+      onSettings: () => {},
+      onOpenTargetMatrix,
+    });
+    const bottom = hud.createBottomOverlay();
+    expect(hud.el.querySelectorAll('.hud-row button')).toHaveLength(3);
+
+    const dpsPill = hud.el.querySelector('#hud-dps-pill')!;
+    const matrixBtn = bottom.querySelector<HTMLButtonElement>('#hud-matrix-btn')!;
+
+    hud.update(makeMockSim({ stats: { targetingUnlocked: true, targetMatrixUnlocked: false, unlockedResponses: [], responseLevels: {}, maxHealth: 100 } as unknown as Simulation['stats'] }), 0);
+    expect(matrixBtn.classList.contains('hidden')).toBe(true);
+
+    hud.update(makeMockSim(), 0);
+    expect(matrixBtn.classList.contains('hidden')).toBe(false);
+    matrixBtn.click();
+    expect(onOpenTargetMatrix).toHaveBeenCalledTimes(1);
+
+    hud.setShowDpsRatio(false);
+    expect(dpsPill.classList.contains('hidden')).toBe(true);
+    hud.setShowDpsRatio(true);
+    expect(dpsPill.classList.contains('hidden')).toBe(false);
+  });
+
+  it('CodexModal renders Immune Memory bars and Culture Log History tab with filter and SVG sparkline', () => {
+    const save = createDefaultSave();
+    save.codex.bacillus = { discovered: true, kills: 1200, firstSeenWave: 1 };
+    save.runHistory = [
+      {
+        id: 2,
+        timestamp: '2026-12-27T01:00:00Z',
+        strainId: 1,
+        phenotype: 'macrophage',
+        pressureCount: 0,
+        waveReached: 24,
+        duration: 240,
+        realDuration: 120,
+        kills: 400,
+        bossKills: 2,
+        totalDnaEarned: 120,
+        totalPlasmidsEarned: 4,
+        dnaPerMin: 60,
+        atpPerMin: 500,
+        plasmidsPerHour: 120,
+        causeOfBreach: null,
+        equippedMutagens: [],
+        activePerks: {},
+      },
+      {
+        id: 1,
+        timestamp: '2026-12-27T00:00:00Z',
+        strainId: 2,
+        phenotype: 'nkCell',
+        pressureCount: 0,
+        waveReached: 18,
+        duration: 180,
+        realDuration: 90,
+        kills: 250,
+        bossKills: 1,
+        totalDnaEarned: 150,
+        totalPlasmidsEarned: 6,
+        dnaPerMin: 100,
+        atpPerMin: 400,
+        plasmidsPerHour: 240,
+        causeOfBreach: null,
+        equippedMutagens: [],
+        activePerks: {},
+      },
+    ];
+
+    const codex = new CodexModal({
+      getSave: () => save,
+      getActiveSim: () => null,
+    });
+    codex.show('specimens');
+    expect(codex.el.querySelectorAll('.memory-bar-wrap').length).toBeGreaterThan(0);
+
+    codex.el.querySelector<HTMLButtonElement>('#codex-tab-history')!.click();
+    expect(codex.el.querySelector('#history-compare-panel')).not.toBeNull();
+    expect(codex.el.querySelector('svg')).not.toBeNull();
+
+    codex.el.querySelector<HTMLButtonElement>('.history-filter-btn[data-strain="1"]')!.click();
+    expect(
+      codex.el.querySelector<HTMLButtonElement>('.history-filter-btn[data-strain="1"]')!.classList.contains('active'),
+    ).toBe(true);
+    codex.hide();
+  });
+
+  it('IncubationModal, TargetMatrixModal, OnboardingGuide, RunSummaryModal, and SettingsModal wire v4 controls', () => {
+    const onCollect = vi.fn();
+    const inc = new IncubationModal({ onCollect });
+    const report = { elapsedSec: 3600, cappedSec: 3600, capHours: 4, ratePct: 20, dnaEarned: 500, plasmidsEarned: 2 };
+    inc.show(report);
+    expect(inc.isVisible()).toBe(true);
+    inc.el.querySelector<HTMLButtonElement>('#incubation-collect-btn')!.click();
+    expect(onCollect).toHaveBeenCalledWith(report);
+    expect(inc.isVisible()).toBe(false);
+
+    const onSaveMatrix = vi.fn();
+    const matrix = new TargetMatrixModal({ onSave: onSaveMatrix });
+    matrix.show(['phage', 'closest']);
+    matrix.el.querySelector<HTMLButtonElement>('.matrix-rule-btn[data-rule="boss"]')!.click();
+    matrix.el.querySelector<HTMLButtonElement>('#matrix-save-btn')!.click();
+    expect(onSaveMatrix).toHaveBeenCalledWith(['phage', 'closest', 'boss']);
+
+    const onDismiss = vi.fn();
+    const guide = new OnboardingGuide({ onDismiss });
+    guide.showStep(0);
+    expect(guide.isVisible()).toBe(true);
+    guide.el.querySelector<HTMLButtonElement>('#onboarding-dismiss-btn')!.click();
+    expect(guide.isVisible()).toBe(false);
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+
+    const onShare = vi.fn();
+    const onCancelAutoRetry = vi.fn();
+    const summaryModal = new RunSummaryModal({
+      onRetry: () => {},
+      onLab: () => {},
+      onShare,
+      onCancelAutoRetry,
+    });
+    const fakeSummary: RunSummary = {
+      strainId: 1,
+      waveReached: 12,
+      isNewRecord: true,
+      unlockedStrainId: null,
+      unlockedMutagenBay: false,
+      duration: 120,
+      kills: 200,
+      bossKills: 1,
+      atpSpent: 500,
+      peakDps: 80,
+      dnaFromKills: 40,
+      dnaFromWaves: 20,
+      dnaFromBosses: 15,
+      totalDnaEarned: 75,
+      plasmidsFromBosses: 3,
+      plasmidsFromMilestones: 0,
+      totalPlasmidsEarned: 3,
+    };
+    summaryModal.show(fakeSummary);
+    expect(summaryModal.isVisible()).toBe(true);
+    summaryModal.updateAutoRetry(4.2, 5);
+    expect(summaryModal.el.querySelector('#summary-autoretry-bar')!.classList.contains('hidden')).toBe(false);
+    summaryModal.el.querySelector<HTMLButtonElement>('#summary-share-btn')!.click();
+    expect(onShare).toHaveBeenCalledWith(fakeSummary);
+    summaryModal.el.querySelector<HTMLButtonElement>('#summary-autoretry-cancel')!.click();
+    expect(onCancelAutoRetry).toHaveBeenCalledTimes(1);
+    expect(summaryModal.el.querySelector('#summary-autoretry-bar')!.classList.contains('hidden')).toBe(true);
+
+    const save = createDefaultSave();
+    const onUpdateSettings = vi.fn((patch) => {
+      save.settings = { ...save.settings, ...patch };
+    });
+    const settingsModal = new SettingsModal({
+      getSettings: () => save.settings,
+      onUpdateSettings,
+      getSchemaVersion: () => 4,
+      isAutoReInoculateUnlocked: () => true,
+    });
+    settingsModal.show();
+    settingsModal.el.querySelector<HTMLButtonElement>('#opt-dpsratio')!.click();
+    settingsModal.el.querySelector<HTMLButtonElement>('#opt-colorblind')!.click();
+    settingsModal.el.querySelector<HTMLButtonElement>('#opt-ambient')!.click();
+    const ambVol = settingsModal.el.querySelector<HTMLInputElement>('#opt-ambient-volume')!;
+    ambVol.value = '0.6';
+    ambVol.dispatchEvent(new Event('input'));
+    settingsModal.el.querySelector<HTMLButtonElement>('#opt-autoreinoculate')!.click();
+
+    expect(save.settings.showDpsRatio).toBe(false);
+    expect(save.settings.colorblindMode).toBe(true);
+    expect(save.settings.ambientEnabled).toBe(true);
+    expect(save.settings.ambientVolume).toBeCloseTo(0.6);
+    expect(save.settings.autoReInoculate).toBe(true);
+  });
+});

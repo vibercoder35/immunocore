@@ -1,5 +1,14 @@
 import { PATHOGEN_CONFIGS } from '../data/strains';
-import type { PathogenEntity, PathogenType, ProjectileEntity } from '../data/types';
+import type {
+  BreachCorridorState,
+  CorePhenotypeId,
+  HijackedDroneEntity,
+  NetZoneEntity,
+  NutrientBloomEntity,
+  PathogenEntity,
+  PathogenType,
+  ProjectileEntity,
+} from '../data/types';
 import { CORE_RADIUS } from '../engine/simulation';
 
 const TIME_WRAP_PERIOD = Math.PI * 2000;
@@ -141,55 +150,87 @@ export function drawImmuneCore(
     hasSpikes?: boolean;
     adrenalineActive?: boolean;
     mitosisActive?: boolean;
+    phenotype?: CorePhenotypeId;
+    colorblind?: boolean;
   },
 ): void {
   const safeTime = sanitizeTime(time);
   const breathe = 1 + Math.sin(safeTime * 2.4) * 0.035;
   time = safeTime;
   const r = CORE_RADIUS * breathe;
+  const phenotype: CorePhenotypeId = options?.phenotype ?? 'macrophage';
+  const cb = Boolean(options?.colorblind);
   const golden = Boolean(options?.adrenalineActive || options?.mitosisActive);
+  const isNk = phenotype === 'nkCell';
+  const isNet = phenotype === 'neutrophil';
 
   ctx.save();
 
   // Soft outer bioluminescent aura
   const auraColor = options?.mitosisActive
     ? 'rgba(245, 194, 73, 0.44)'
-    : options?.adrenalineActive
+    : options?.adrenalineActive || isNk
       ? 'rgba(245, 194, 73, 0.28)'
       : hitFlash > 0.1
-        ? `rgba(255, 93, 115, ${(0.25 + hitFlash * 0.25).toFixed(2)})`
-        : 'rgba(56, 232, 214, 0.22)';
+        ? cb
+          ? `rgba(213, 94, 0, ${(0.3 + hitFlash * 0.25).toFixed(2)})`
+          : `rgba(255, 93, 115, ${(0.25 + hitFlash * 0.25).toFixed(2)})`
+        : isNet
+          ? 'rgba(86, 180, 233, 0.24)'
+          : 'rgba(56, 232, 214, 0.22)';
   const auraGrad = ctx.createRadialGradient(0, 0, r * 0.4, 0, 0, r * (options?.mitosisActive ? 2.7 : 2.2));
   auraGrad.addColorStop(0, auraColor);
-  auraGrad.addColorStop(0.55, golden ? 'rgba(245, 194, 73, 0.11)' : 'rgba(56, 232, 214, 0.06)');
+  auraGrad.addColorStop(0.55, golden || isNk ? 'rgba(245, 194, 73, 0.11)' : 'rgba(56, 232, 214, 0.06)');
   auraGrad.addColorStop(1, 'rgba(56, 232, 214, 0)');
   ctx.beginPath();
   ctx.arc(0, 0, r * (options?.mitosisActive ? 2.7 : 2.2), 0, Math.PI * 2);
   ctx.fillStyle = auraGrad;
   ctx.fill();
 
-  // Organic undulating outer membrane
+  // Outer membrane silhouette by phenotype
   ctx.beginPath();
-  const steps = 42;
-  for (let i = 0; i <= steps; i++) {
-    const a = (i / steps) * Math.PI * 2;
-    const lobe =
-      r +
-      Math.sin(a * 5 + time * 1.9) * 1.3 +
-      Math.cos(a * 3 - time * 1.4) * 0.9 +
-      Math.sin(a * 8 + time * 2.6) * 0.45;
-    const px = Math.cos(a) * lobe;
-    const py = Math.sin(a) * lobe;
-    if (i === 0) ctx.moveTo(px, py);
-    else ctx.lineTo(px, py);
+  if (isNk) {
+    // Faceted 6-sided cytotoxic NK Cell shell
+    const sides = 6;
+    for (let i = 0; i <= sides; i++) {
+      const a = (i / sides) * Math.PI * 2 + time * 0.18;
+      const rad = r * (i % 2 === 0 ? 1.07 : 0.96);
+      const px = Math.cos(a) * rad;
+      const py = Math.sin(a) * rad;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+  } else {
+    const steps = 42;
+    for (let i = 0; i <= steps; i++) {
+      const a = (i / steps) * Math.PI * 2;
+      const lobe = isNet
+        ? r + Math.sin(a * 6 + time * 2.5) * 1.65 + Math.cos(a * 3 - time * 1.8) * 0.65
+        : r +
+          Math.sin(a * 5 + time * 1.9) * 1.3 +
+          Math.cos(a * 3 - time * 1.4) * 0.9 +
+          Math.sin(a * 8 + time * 2.6) * 0.45;
+      const px = Math.cos(a) * lobe;
+      const py = Math.sin(a) * lobe;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
   }
   ctx.closePath();
 
   const bodyGrad = ctx.createRadialGradient(-r * 0.25, -r * 0.25, r * 0.1, 0, 0, r * 1.1);
   if (hitFlash > 0.15) {
-    bodyGrad.addColorStop(0, '#5a2b3c');
-    bodyGrad.addColorStop(0.75, '#2c1927');
-    bodyGrad.addColorStop(1, '#582032');
+    bodyGrad.addColorStop(0, cb ? '#663414' : '#5a2b3c');
+    bodyGrad.addColorStop(0.75, '#2b1b14');
+    bodyGrad.addColorStop(1, cb ? '#7a380c' : '#582032');
+  } else if (isNk) {
+    bodyGrad.addColorStop(0, '#4a3d17');
+    bodyGrad.addColorStop(0.68, '#1f1c12');
+    bodyGrad.addColorStop(1, '#4f3a12');
+  } else if (isNet) {
+    bodyGrad.addColorStop(0, '#164d6e');
+    bodyGrad.addColorStop(0.68, '#0b2638');
+    bodyGrad.addColorStop(1, '#124e66');
   } else {
     bodyGrad.addColorStop(0, '#164d5e');
     bodyGrad.addColorStop(0.68, '#0c2b3a');
@@ -200,15 +241,32 @@ export function drawImmuneCore(
 
   ctx.lineWidth = options?.mitosisActive ? 2.8 : 2.1;
   ctx.strokeStyle =
-    hitFlash > 0.15 ? '#ff8b9c' : golden ? '#f5c249' : '#5ef2e2';
+    hitFlash > 0.15
+      ? cb
+        ? '#e69f00'
+        : '#ff8b9c'
+      : golden || isNk
+        ? '#f5c249'
+        : isNet
+          ? '#6ee7ff'
+          : '#5ef2e2';
   ctx.stroke();
 
-  // Subtle double-membrane rim
+  // Subtle double-membrane rim (chromatin guide ring for Neutrophil)
   ctx.beginPath();
+  if (isNet) {
+    ctx.setLineDash([4, 5]);
+    ctx.lineDashOffset = -time * 6;
+  }
   ctx.arc(0, 0, r * 0.84, 0, Math.PI * 2);
-  ctx.strokeStyle = 'rgba(125, 249, 232, 0.22)';
-  ctx.lineWidth = 0.9;
+  ctx.strokeStyle = isNk
+    ? 'rgba(245, 194, 73, 0.28)'
+    : isNet
+      ? 'rgba(110, 231, 255, 0.36)'
+      : 'rgba(125, 249, 232, 0.22)';
+  ctx.lineWidth = isNet ? 1.1 : 0.9;
   ctx.stroke();
+  ctx.setLineDash([]);
 
   // Orbiting cytoplasmic organelles (lysosomes / mitochondria specks)
   const orgs = [
@@ -225,50 +283,100 @@ export function drawImmuneCore(
     ctx.fill();
   }
 
-  // Glowing central nucleus
-  const nucR = r * 0.43;
-  const nucGrad = ctx.createRadialGradient(-nucR * 0.3, -nucR * 0.3, nucR * 0.08, 0, 0, nucR);
-  nucGrad.addColorStop(0, '#dcfffb');
-  nucGrad.addColorStop(0.42, options?.adrenalineActive ? '#ffd973' : '#38e8d6');
-  nucGrad.addColorStop(1, options?.adrenalineActive ? '#7d520c' : '#0f5c63');
-  ctx.beginPath();
-  ctx.arc(0, 0, nucR, 0, Math.PI * 2);
-  ctx.fillStyle = nucGrad;
-  ctx.fill();
+  // Distinct nucleus per phenotype
+  if (isNet) {
+    // Multi-lobed 3-segment Neutrophil nucleus
+    const lobeR = r * 0.23;
+    for (let k = 0; k < 3; k++) {
+      const a = (k * Math.PI * 2) / 3 + time * 0.25;
+      const lx = Math.cos(a) * r * 0.24;
+      const ly = Math.sin(a) * r * 0.24;
+      const ng = ctx.createRadialGradient(lx - 1.5, ly - 1.5, 0.6, lx, ly, lobeR);
+      ng.addColorStop(0, '#e3fbff');
+      ng.addColorStop(0.55, '#56b4e9');
+      ng.addColorStop(1, '#104966');
+      ctx.beginPath();
+      ctx.arc(lx, ly, lobeR, 0, Math.PI * 2);
+      ctx.fillStyle = ng;
+      ctx.fill();
+    }
+  } else {
+    const nucR = r * (isNk ? 0.39 : 0.43);
+    const nucGrad = ctx.createRadialGradient(-nucR * 0.3, -nucR * 0.3, nucR * 0.08, 0, 0, nucR);
+    nucGrad.addColorStop(0, isNk ? '#fff6d1' : '#dcfffb');
+    nucGrad.addColorStop(0.42, options?.adrenalineActive || isNk ? '#f5c249' : '#38e8d6');
+    nucGrad.addColorStop(1, options?.adrenalineActive || isNk ? '#7d520c' : '#0f5c63');
+    ctx.beginPath();
+    ctx.arc(0, 0, nucR, 0, Math.PI * 2);
+    ctx.fillStyle = nucGrad;
+    ctx.fill();
 
-  // Specular microscopy glint
-  ctx.beginPath();
-  ctx.arc(-nucR * 0.34, -nucR * 0.34, nucR * 0.28, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.52)';
-  ctx.fill();
+    ctx.beginPath();
+    ctx.arc(-nucR * 0.34, -nucR * 0.34, nucR * 0.28, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.52)';
+    ctx.fill();
+  }
 
-  // Rotating Y-shaped antibody emitter
+  // Rotating emitter by phenotype
   ctx.save();
   ctx.rotate(aimAngle);
   const kick = recoil * 3.8;
   const sx = r * 0.45 - kick;
   const tipX = r * 1.08 - kick;
-
-  ctx.strokeStyle = options?.adrenalineActive ? '#ffe28a' : '#b8fff6';
-  ctx.lineWidth = 2.6;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
-  ctx.beginPath();
-  ctx.moveTo(sx, 0);
-  ctx.lineTo(tipX, 0);
-  ctx.moveTo(tipX, 0);
-  ctx.lineTo(tipX + 5.2, -4.4);
-  ctx.moveTo(tipX, 0);
-  ctx.lineTo(tipX + 5.2, 4.4);
-  ctx.stroke();
+  if (isNk) {
+    // Perforin rail spear emitter
+    ctx.strokeStyle = '#ffe28a';
+    ctx.lineWidth = 3.0;
+    ctx.beginPath();
+    ctx.moveTo(sx, 0);
+    ctx.lineTo(tipX + 8.5, 0);
+    ctx.stroke();
 
-  // Tip luminescence
-  ctx.fillStyle = '#e8fffc';
-  ctx.beginPath();
-  ctx.arc(tipX + 5.2, -4.4, 1.4, 0, Math.PI * 2);
-  ctx.arc(tipX + 5.2, 4.4, 1.4, 0, Math.PI * 2);
-  ctx.fill();
+    ctx.fillStyle = '#fff5cc';
+    ctx.beginPath();
+    ctx.moveTo(tipX + 10.5, 0);
+    ctx.lineTo(tipX + 2.5, -4.6);
+    ctx.lineTo(tipX + 4.5, 0);
+    ctx.lineTo(tipX + 2.5, 4.6);
+    ctx.closePath();
+    ctx.fill();
+  } else if (isNet) {
+    // Twin rapid-fire nozzle
+    ctx.strokeStyle = '#c4f6ff';
+    ctx.lineWidth = 2.1;
+    ctx.beginPath();
+    ctx.moveTo(sx, -2.6);
+    ctx.lineTo(tipX + 3.2, -2.6);
+    ctx.moveTo(sx, 2.6);
+    ctx.lineTo(tipX + 3.2, 2.6);
+    ctx.stroke();
+    ctx.fillStyle = '#e8fcff';
+    ctx.beginPath();
+    ctx.arc(tipX + 4, -2.6, 1.5, 0, Math.PI * 2);
+    ctx.arc(tipX + 4, 2.6, 1.5, 0, Math.PI * 2);
+    ctx.fill();
+  } else {
+    // Classic Y-shaped antibody emitter
+    ctx.strokeStyle = options?.adrenalineActive ? '#ffe28a' : '#b8fff6';
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.moveTo(sx, 0);
+    ctx.lineTo(tipX, 0);
+    ctx.moveTo(tipX, 0);
+    ctx.lineTo(tipX + 5.2, -4.4);
+    ctx.moveTo(tipX, 0);
+    ctx.lineTo(tipX + 5.2, 4.4);
+    ctx.stroke();
+
+    ctx.fillStyle = '#e8fffc';
+    ctx.beginPath();
+    ctx.arc(tipX + 5.2, -4.4, 1.4, 0, Math.PI * 2);
+    ctx.arc(tipX + 5.2, 4.4, 1.4, 0, Math.PI * 2);
+    ctx.fill();
+  }
   ctx.restore();
 
   // Antigen Spikes membrane barbs when unlocked
@@ -375,7 +483,11 @@ export function drawOrbitingTCells(
 /**
  * Draw a pathogen microorganism procedurally based on its archetype.
  */
-export function drawPathogen(ctx: CanvasRenderingContext2D, p: PathogenEntity): void {
+export function drawPathogen(
+  ctx: CanvasRenderingContext2D,
+  p: PathogenEntity,
+  colorblind = false,
+): void {
   if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y) || !Number.isFinite(p.radius) || p.radius <= 0) {
     return;
   }
@@ -429,6 +541,54 @@ export function drawPathogen(ctx: CanvasRenderingContext2D, p: PathogenEntity): 
       break;
   }
 
+  // Colorblind mode: crisp Okabe-Ito-inspired non-purple inner marker + high-contrast outline
+  if (colorblind) {
+    const markerColor =
+      p.type === 'virus' || p.type === 'superbug'
+        ? '#d55e00'
+        : p.type === 'spore' || p.type === 'coccus'
+          ? '#e69f00'
+          : p.type === 'phage'
+            ? '#56b4e9'
+            : p.type === 'biofilm'
+              ? '#009e73'
+              : '#f0e442';
+    ctx.strokeStyle = markerColor;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.arc(0, 0, Math.max(4, p.radius + 1.5), 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.fillStyle = markerColor;
+    if (p.type === 'virus') {
+      ctx.beginPath();
+      ctx.moveTo(3, 0);
+      ctx.lineTo(-2.2, -2.6);
+      ctx.lineTo(-2.2, 2.6);
+      ctx.closePath();
+      ctx.fill();
+    } else if (p.type === 'spore') {
+      ctx.fillRect(-2.4, -2.4, 4.8, 4.8);
+    } else if (p.type === 'phage') {
+      ctx.beginPath();
+      ctx.moveTo(0, -3.2);
+      ctx.lineTo(3, 0);
+      ctx.lineTo(0, 3.2);
+      ctx.lineTo(-3, 0);
+      ctx.closePath();
+      ctx.fill();
+    } else if (p.type === 'biofilm') {
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(-3, 0);
+      ctx.lineTo(3, 0);
+      ctx.moveTo(0, -3);
+      ctx.lineTo(0, 3);
+      ctx.stroke();
+    }
+  }
+
   ctx.restore();
 
   // Compact HP bar for wounded non-boss multi-hit microbes (boss has top HUD bar)
@@ -446,7 +606,13 @@ export function drawPathogen(ctx: CanvasRenderingContext2D, p: PathogenEntity): 
     const pct = Math.max(0, Math.min(1, p.hp / p.maxHp));
     ctx.fillStyle = 'rgba(4, 10, 16, 0.7)';
     ctx.fillRect(x, y, barW, barH);
-    ctx.fillStyle = pct > 0.45 ? '#5ee6a8' : '#ff6b7a';
+    ctx.fillStyle = colorblind
+      ? pct > 0.45
+        ? '#56b4e9'
+        : '#d55e00'
+      : pct > 0.45
+        ? '#5ee6a8'
+        : '#ff6b7a';
     ctx.fillRect(x, y, barW * pct, barH);
   }
 }
@@ -1359,6 +1525,207 @@ export function drawProjectile(ctx: CanvasRenderingContext2D, pr: ProjectileEnti
     ctx.arc(0, 0, pr.isCrit ? 3.2 : 2.3, 0, Math.PI * 2);
     ctx.fill();
   }
+
+  ctx.restore();
+}
+
+/**
+ * Draw a pulsing tappable/sliceable Nutrient Bloom micro-event orb.
+ */
+export function drawNutrientBloom(
+  ctx: CanvasRenderingContext2D,
+  bloom: NutrientBloomEntity,
+  time: number,
+  colorblind = false,
+): void {
+  if (!bloom || !Number.isFinite(bloom.x) || !Number.isFinite(bloom.y) || !Number.isFinite(bloom.radius) || bloom.radius <= 0) {
+    return;
+  }
+  const safeTime = sanitizeTime(time);
+  const pulse = 0.5 + 0.5 * Math.sin(safeTime * 4.5 + (Number.isFinite(bloom.pulsePhase) ? bloom.pulsePhase : 0));
+  const fade = bloom.maxLife > 0 ? Math.max(0.25, Math.min(1, bloom.life / bloom.maxLife * 3)) : 1;
+  const col =
+    bloom.kind === 'dna'
+      ? colorblind
+        ? '#009e73'
+        : '#5ee6a8'
+      : bloom.kind === 'overcharge'
+        ? '#56b4e9'
+        : colorblind
+          ? '#e69f00'
+          : '#f5c249';
+  const r = bloom.radius * (0.95 + pulse * 0.14);
+
+  ctx.save();
+  ctx.translate(bloom.x, bloom.y);
+  ctx.globalAlpha = fade;
+
+  const halo = ctx.createRadialGradient(0, 0, r * 0.2, 0, 0, r * 2.1);
+  halo.addColorStop(0, col);
+  halo.addColorStop(0.45, 'rgba(12, 43, 58, 0.22)');
+  halo.addColorStop(1, 'rgba(12, 43, 58, 0)');
+  ctx.fillStyle = halo;
+  ctx.beginPath();
+  ctx.arc(0, 0, r * 2.1, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Outer rotating beacon ring
+  ctx.beginPath();
+  ctx.arc(0, 0, r + 4.5 + pulse * 2.2, safeTime * 1.6, safeTime * 1.6 + Math.PI * 1.35);
+  ctx.strokeStyle = col;
+  ctx.lineWidth = 1.6;
+  ctx.lineCap = 'round';
+  ctx.stroke();
+
+  // Inner orb
+  ctx.beginPath();
+  ctx.arc(0, 0, r, 0, Math.PI * 2);
+  ctx.fillStyle = '#092230';
+  ctx.fill();
+  ctx.strokeStyle = col;
+  ctx.lineWidth = 2.0;
+  ctx.stroke();
+
+  // Glyph
+  ctx.fillStyle = '#ffffff';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = '800 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+  ctx.fillText(bloom.kind === 'dna' ? 'DNA' : bloom.kind === 'overcharge' ? '+30%' : 'ATP', 0, 0.5);
+
+  ctx.restore();
+}
+
+/**
+ * Draw a 60° telegraphed Breach Corridor surge arc along the arena perimeter.
+ */
+export function drawBreachCorridor(
+  ctx: CanvasRenderingContext2D,
+  corridor: BreachCorridorState,
+  detRange: number,
+  spawnRadius: number,
+  time: number,
+  colorblind = false,
+): void {
+  if (!corridor?.active || !Number.isFinite(corridor.angle) || !Number.isFinite(corridor.arcWidth)) {
+    return;
+  }
+  const safeTime = sanitizeTime(time);
+  const pulse = 0.5 + 0.5 * Math.sin(safeTime * (corridor.telegraphTimer > 0 ? 11 : 5));
+  const halfArc = corridor.arcWidth / 2;
+  const innerR = Math.max(40, Number.isFinite(detRange) ? detRange * 0.78 : 90);
+  const outerR = Math.max(innerR + 40, Number.isFinite(spawnRadius) ? spawnRadius - 6 : 240);
+  const strokeCol = colorblind
+    ? `rgba(213, 94, 0, ${(0.35 + pulse * 0.42).toFixed(2)})`
+    : `rgba(255, 107, 122, ${(0.32 + pulse * 0.4).toFixed(2)})`;
+  const fillCol = colorblind
+    ? `rgba(213, 94, 0, ${(0.06 + pulse * 0.08).toFixed(3)})`
+    : `rgba(255, 71, 105, ${(0.05 + pulse * 0.07).toFixed(3)})`;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(Math.cos(corridor.angle - halfArc) * innerR, Math.sin(corridor.angle - halfArc) * innerR);
+  ctx.arc(0, 0, outerR, corridor.angle - halfArc, corridor.angle + halfArc);
+  ctx.arc(0, 0, innerR, corridor.angle + halfArc, corridor.angle - halfArc, true);
+  ctx.closePath();
+  ctx.fillStyle = fillCol;
+  ctx.fill();
+
+  ctx.setLineDash(corridor.telegraphTimer > 0 ? [6, 5] : []);
+  ctx.strokeStyle = strokeCol;
+  ctx.lineWidth = corridor.telegraphTimer > 0 ? 2.4 : 1.8;
+  ctx.stroke();
+  ctx.restore();
+}
+
+/**
+ * Draw a Neutrophil chromatin NET web snare zone.
+ */
+export function drawNetZone(
+  ctx: CanvasRenderingContext2D,
+  zone: NetZoneEntity,
+  time: number,
+): void {
+  if (!zone || !Number.isFinite(zone.x) || !Number.isFinite(zone.y) || !Number.isFinite(zone.radius) || zone.radius <= 0) {
+    return;
+  }
+  const safeTime = sanitizeTime(time);
+  const fade = zone.maxLife > 0 ? Math.max(0, Math.min(1, zone.life / Math.min(1, zone.maxLife))) : 1;
+  const r = zone.radius;
+
+  ctx.save();
+  ctx.translate(zone.x, zone.y);
+  ctx.globalAlpha = fade * 0.85;
+
+  const grad = ctx.createRadialGradient(0, 0, 4, 0, 0, r);
+  grad.addColorStop(0, 'rgba(110, 231, 255, 0.16)');
+  grad.addColorStop(0.8, 'rgba(86, 180, 233, 0.08)');
+  grad.addColorStop(1, 'rgba(86, 180, 233, 0.02)');
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(0, 0, r, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Crisscross chromatin filament web
+  ctx.strokeStyle = 'rgba(148, 236, 255, 0.48)';
+  ctx.lineWidth = 1.1;
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2 + safeTime * 0.08;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+    ctx.stroke();
+  }
+  ctx.setLineDash([4, 4]);
+  ctx.beginPath();
+  ctx.arc(0, 0, r * 0.56, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(0, 0, r, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+/**
+ * Draw a friendly Bacteriophage Hijack homing hunter drone.
+ */
+export function drawHijackedDrone(
+  ctx: CanvasRenderingContext2D,
+  drone: HijackedDroneEntity,
+  time: number,
+): void {
+  if (!drone || !Number.isFinite(drone.x) || !Number.isFinite(drone.y)) return;
+  const safeTime = sanitizeTime(time);
+  const ang =
+    Number.isFinite(drone.vx) && Number.isFinite(drone.vy) && (drone.vx !== 0 || drone.vy !== 0)
+      ? Math.atan2(drone.vy, drone.vx)
+      : safeTime * 2;
+
+  ctx.save();
+  ctx.translate(drone.x, drone.y);
+  ctx.rotate(ang);
+
+  ctx.fillStyle = '#5ee6a8';
+  ctx.strokeStyle = '#d6fff2';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.moveTo(7.5, 0);
+  ctx.lineTo(-4.5, -4.2);
+  ctx.lineTo(-2.5, 0);
+  ctx.lineTo(-4.5, 4.2);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Trailing phage legs
+  ctx.strokeStyle = 'rgba(94, 230, 168, 0.75)';
+  ctx.beginPath();
+  ctx.moveTo(-3, -2);
+  ctx.lineTo(-8, -4.8);
+  ctx.moveTo(-3, 2);
+  ctx.lineTo(-8, 4.8);
+  ctx.stroke();
 
   ctx.restore();
 }
