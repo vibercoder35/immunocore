@@ -533,6 +533,8 @@ sim.reducedParticles = save.settings.reducedParticles;
 const hud = new HudView({
   onCycleSpeed: () => {
     const spd = sim.cycleGameSpeed();
+    save.settings.gameSpeed = spd;
+    saveNow();
     sfx.playUpgrade();
     haptics.tap();
     toasts.show(`Speed: ${spd}x`, 'info', 900);
@@ -1187,6 +1189,7 @@ function startRun(strainId: number, resume: boolean): void {
     previousHighestWave: save.highestWaveByStrain[String(strainId)] ?? 0,
     unlockedStrainsCount: save.unlockedStrains,
     autoPickPerks: save.settings.autoPickPerks,
+    gameSpeed: save.settings.gameSpeed,
     autonomicConfig: save.autonomicConfig,
     responseModes: save.settings.responseModes,
     snapshot,
@@ -1331,6 +1334,8 @@ window.addEventListener('keydown', (e) => {
     deck.setTab('metabolism');
   } else if (lower === 's') {
     const spd = sim.cycleGameSpeed();
+    save.settings.gameSpeed = spd;
+    saveNow();
     sfx.playUpgrade();
     haptics.tap();
     toasts.show(`Speed: ${spd}x`, 'info', 900);

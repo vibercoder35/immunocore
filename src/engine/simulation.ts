@@ -242,6 +242,8 @@ export interface SimStartOptions {
   previousHighestWave?: number;
   unlockedStrainsCount?: number;
   autoPickPerks?: boolean;
+  /** Initial game speed for a fresh run (resumed runs keep the snapshot speed). */
+  gameSpeed?: number;
   autonomicConfig?: AutonomicConfig;
   responseModes?: Partial<Record<ResponseId, ResponseTriggerMode>>;
   rng?: () => number;
@@ -919,7 +921,11 @@ export class Simulation {
       this.kills = 0;
       this.bossKills = 0;
       this.peakDps = 0;
-      this.gameSpeed = 1;
+      const initialSpeed =
+        opts.gameSpeed !== undefined && Number.isFinite(opts.gameSpeed)
+          ? Math.floor(opts.gameSpeed)
+          : 1;
+      this.gameSpeed = Math.max(1, Math.min(this.stats.maxGameSpeed, initialSpeed));
       this.responseCooldowns = {
         feverPulse: 8,
         cytokineStorm: 12,

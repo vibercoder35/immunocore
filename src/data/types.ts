@@ -614,6 +614,7 @@ export interface GameSettings {
   hapticsEnabled: boolean;
   autoPickPerks: boolean;
   autoReInoculate: boolean;
+  gameSpeed: number;
   targetPriorityQueue: TargetPriorityRule[];
   showDpsRatio: boolean;
   colorblindMode: boolean;
