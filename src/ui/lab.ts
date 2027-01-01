@@ -68,6 +68,7 @@ export class GenomeLabView {
   private readonly strainRecordEl: HTMLElement;
   private readonly milestoneTrackEl: HTMLElement;
   private readonly phenotypeStripEl: HTMLElement;
+  private readonly phenotypeInfoEl: HTMLElement;
   private readonly pressureStripEl: HTMLElement;
   private readonly prevBtn: HTMLButtonElement;
   private readonly nextBtn: HTMLButtonElement;
@@ -84,6 +85,7 @@ export class GenomeLabView {
   private currentTab: LabTab = 'antibodies';
   private multiplier: BuyMultiplier = 1;
   private setupExpanded = false;
+  private inspectedPhenotype: CorePhenotypeId | null = null;
   private readonly callbacks: LabCallbacks;
 
   constructor(callbacks: LabCallbacks) {
@@ -142,6 +144,7 @@ export class GenomeLabView {
             <div class="strain-milestone-track" id="strain-milestone-track" aria-label="Strain milestones"></div>
           </div>
           <div class="phenotype-strip" id="phenotype-strip" aria-label="Immune Core Phenotypes"></div>
+          <div class="phenotype-info" id="phenotype-info" aria-live="polite"></div>
           <div class="pressure-strip hidden" id="pressure-strip" aria-label="Strain 5 Biohazard Pressure modifiers"></div>
         </div>
 
@@ -223,6 +226,7 @@ export class GenomeLabView {
     this.strainRecordEl = this.el.querySelector('#strain-record')!;
     this.milestoneTrackEl = this.el.querySelector('#strain-milestone-track')!;
     this.phenotypeStripEl = this.el.querySelector('#phenotype-strip')!;
+    this.phenotypeInfoEl = this.el.querySelector('#phenotype-info')!;
     this.pressureStripEl = this.el.querySelector('#pressure-strip')!;
     this.prevBtn = this.el.querySelector('#strain-prev')!;
     this.nextBtn = this.el.querySelector('#strain-next')!;
@@ -368,7 +372,7 @@ export class GenomeLabView {
       })
       .join('');
 
-    // Core Phenotypes strip
+    // Core Phenotypes strip + visible details card
     this.phenotypeStripEl.innerHTML = CORE_PHENOTYPE_DEFINITIONS.map((p) => {
       const isOwned = p.id === 'macrophage' || Boolean(save.unlockedPhenotypes[p.id]);
       const isActive = save.selectedPhenotype === p.id;
@@ -380,13 +384,19 @@ export class GenomeLabView {
           : `🧬 ${p.unlockCostDna}`;
       return `<button type="button" class="phenotype-btn${isActive ? ' active' : ''}${isOwned ? ' owned' : canBuy ? ' affordable' : ' locked'}" data-phenotype="${p.id}" title="${p.shortDesc}">
         <span class="phenotype-name" style="color:${isOwned ? p.accentHex : ''}">${p.shortName}</span>
+        <span class="phenotype-role">${p.role}</span>
         <span class="phenotype-meta">${tag}</span>
       </button>`;
     }).join('');
     this.phenotypeStripEl.querySelectorAll<HTMLButtonElement>('.phenotype-btn').forEach((btn) => {
       const id = btn.dataset.phenotype as CorePhenotypeId;
-      btn.addEventListener('click', () => this.callbacks.onSelectPhenotype?.(id));
+      btn.addEventListener('click', () => {
+        this.inspectedPhenotype = id;
+        this.renderPhenotypeInfo(id);
+        this.callbacks.onSelectPhenotype?.(id);
+      });
     });
+    this.renderPhenotypeInfo(this.inspectedPhenotype ?? save.selectedPhenotype);
 
     // Strain 5 Biohazard Pressure toggles (only on unlocked Strain 5)
     if (strain.id === 5 && unlocked) {
@@ -498,6 +508,47 @@ export class GenomeLabView {
       return save.dna >= cost;
     });
     this.tabDots.get('responses')?.classList.toggle('hidden', !hasResponseAfford);
+  }
+
+  private renderPhenotypeInfo(id: CorePhenotypeId): void {
+    const p = CORE_PHENOTYPE_MAP[id] ?? CORE_PHENOTYPE_MAP.macrophage;
+    const pills: string[] = [];
+    if (p.damageMult !== 1) {
+      const pct = Math.round((p.damageMult - 1) * 100);
+      pills.push(`${pct > 0 ? '+' : ''}${pct}% DMG`);
+    }
+    if (p.secretionMult !== 1) {
+      const pct = Math.round((p.secretionMult - 1) * 100);
+      pills.push(`${pct > 0 ? '+' : ''}${pct}% Rate`);
+    }
+    if (p.critMultAdd > 0) {
+      pills.push(`+${p.critMultAdd.toFixed(2)}× Crit`);
+    }
+    if (p.rangeMult !== 1) {
+      const pct = Math.round((p.rangeMult - 1) * 100);
+      pills.push(`${pct > 0 ? '+' : ''}${pct}% Range`);
+    }
+    if (p.netCooldown > 0) {
+      pills.push(`45% Slow NET / ${p.netCooldown}s`);
+    }
+    if (p.pierce > 0) {
+      pills.push(`+${p.pierce} Pierce`);
+    }
+    if (p.armorBypass > 0) {
+      pills.push(`${Math.round(p.armorBypass * 100)}% DR Bypass`);
+    }
+    if (pills.length === 0) {
+      pills.push('1.0× All Stats');
+    }
+
+    this.phenotypeInfoEl.innerHTML = `
+      <div class="phenotype-info-head">
+        <span class="phenotype-info-title" style="color:${p.accentHex}">${p.name}</span>
+        <span class="phenotype-info-role">${p.role}</span>
+      </div>
+      <div class="phenotype-info-pills tabular">${pills.map((t) => `<span class="phenotype-stat-pill">${t}</span>`).join('')}</div>
+      <div class="phenotype-info-desc">${p.shortDesc}</div>
+    `;
   }
 
   private appendCrisprCard(save: SaveData): void {

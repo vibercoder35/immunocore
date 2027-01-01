@@ -125,6 +125,9 @@ describe('v4 UI Components', () => {
 
     phenoBtns[1].click();
     expect(onSelectPhenotype).toHaveBeenCalledWith('neutrophil');
+    expect(view.el.querySelector('#phenotype-info')?.textContent).toContain('Neutrophil');
+    expect(view.el.querySelector('#phenotype-info')?.textContent).toContain('+30% Rate');
+    expect(view.el.querySelector('#phenotype-info')?.textContent).toContain('45% Slow NET / 7s');
 
     // Unlock Strain 5 and select it -> pressure strip appears
     save.unlockedStrains = 5;
