@@ -2,20 +2,24 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { createEmptyTelemetrySnapshot } from '../../src/data/strains';
+import type { RunSummary } from '../../src/data/types';
+import { Simulation } from '../../src/engine/simulation';
 import { createDefaultSave } from '../../src/storage/save';
 import { CodexModal } from '../../src/ui/codex';
+import { AdaptationDeck } from '../../src/ui/deck';
 import { HudView } from '../../src/ui/hud';
 import { GenomeLabView } from '../../src/ui/lab';
 import {
   IncubationModal,
+  PauseOverlay,
   RunSummaryModal,
   SettingsModal,
   TargetMatrixModal,
+  ToastManager,
 } from '../../src/ui/modals';
 import { MutagenBayModal } from '../../src/ui/mutagens';
 import { OnboardingGuide } from '../../src/ui/onboarding';
-import type { RunSummary } from '../../src/data/types';
-import type { Simulation } from '../../src/engine/simulation';
 
 function makeMockSim(overrides: Partial<Simulation> = {}): Simulation {
   return {
@@ -364,5 +368,140 @@ describe('v4 UI Components', () => {
     expect(modalBody).toMatch(/overflow-y:\s*auto/);
     expect(modalBody).toMatch(/overscroll-behavior:\s*contain/);
     expect(modalBody).toMatch(/touch-action:\s*pan-y/);
+  });
+
+  it('implements all 7 UI polish improvements cleanly across Lab, Deck, RunSummary, Pause, Toasts, and CSS', () => {
+    // 1 & 6 & 3: GenomeLab collapsible Culture Setup drawer, unified tab names, and affordable tab dots
+    const save = createDefaultSave();
+    save.unlockedStrains = 5;
+    save.selectedStrain = 5;
+    save.pressureModifiers = ['hypoxicMedium'];
+    save.dna = 500;
+    const lab = new GenomeLabView({
+      onStartRun: () => {},
+      onSelectStrain: () => {},
+      onBuyGenomeStat: () => {},
+      onUnlockTrait: () => {},
+      onOpenSettings: () => {},
+      onOpenMutagenBay: () => {},
+    });
+    lab.render(save);
+
+    const drawer = lab.el.querySelector('#culture-setup-drawer')!;
+    const toggleBtn = lab.el.querySelector<HTMLButtonElement>('#culture-setup-toggle')!;
+    expect(drawer.classList.contains('collapsed')).toBe(true);
+    expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
+    expect(lab.el.querySelector('#culture-setup-summary')!.textContent).toContain('1P');
+
+    toggleBtn.click();
+    expect(drawer.classList.contains('collapsed')).toBe(false);
+    expect(toggleBtn.getAttribute('aria-expanded')).toBe('true');
+
+    // Unified tab labels matching Run Deck
+    expect(lab.el.querySelector('#lab-tab-antibodies')?.textContent?.trim()).toBe('Antibodies');
+    expect(lab.el.querySelector('#lab-tab-membrane')?.textContent?.trim()).toBe('Membrane');
+    expect(lab.el.querySelector('#lab-tab-metabolism')?.textContent?.trim()).toBe('Metabolism');
+    expect(
+      lab.el.querySelector('#lab-tab-antibodies .tab-afford-dot')?.classList.contains('hidden'),
+    ).toBe(false);
+
+    // 2: RunSummaryModal Hero strip, Overview/Autopsy tabs, and ToastManager.clear()
+    const toasts = new ToastManager();
+    toasts.show('Wave 20 Boss: Carapace Hardened!', 'warn');
+    expect(toasts.el.children.length).toBe(1);
+    toasts.clear();
+    expect(toasts.el.children.length).toBe(0);
+
+    const summaryModal = new RunSummaryModal({ onRetry: () => {}, onLab: () => {} });
+    const snap = createEmptyTelemetrySnapshot();
+    snap.damageDealt.antibody = 500;
+    summaryModal.show({
+      strainId: 5,
+      waveReached: 20,
+      isNewRecord: true,
+      unlockedStrainId: null,
+      unlockedMutagenBay: false,
+      duration: 240,
+      kills: 489,
+      bossKills: 2,
+      atpSpent: 7037,
+      peakDps: 7455,
+      dnaFromKills: 3829,
+      dnaFromWaves: 800,
+      dnaFromBosses: 387,
+      totalDnaEarned: 5016,
+      plasmidsFromBosses: 3,
+      plasmidsFromMilestones: 0,
+      totalPlasmidsEarned: 3,
+      telemetry: {
+        ...snap,
+        causeOfBreach: { pathogenType: 'superbug', fatalDamage: 367, wave: 20 },
+        realDuration: 120,
+        simDuration: 240,
+        atpEarned: 8000,
+        dnaPerMin: 2508,
+        atpPerMin: 4000,
+        plasmidsPerHour: 90,
+      },
+    });
+    expect(summaryModal.el.querySelectorAll('#summary-hero-grid .summary-hero-box')).toHaveLength(3);
+    expect(summaryModal.el.querySelector('#summary-panel-overview')!.classList.contains('hidden')).toBe(false);
+    expect(summaryModal.el.querySelector('#summary-panel-autopsy')!.classList.contains('hidden')).toBe(true);
+    summaryModal.el.querySelector<HTMLButtonElement>('#summary-tab-autopsy')!.click();
+    expect(summaryModal.el.querySelector('#summary-panel-overview')!.classList.contains('hidden')).toBe(true);
+    expect(summaryModal.el.querySelector('#summary-panel-autopsy')!.classList.contains('hidden')).toBe(false);
+
+    // 4: PauseOverlay 2x2 action grid + collapsed Autopsy accordion
+    const pause = new PauseOverlay({
+      onResume: () => {},
+      onSettings: () => {},
+      onOpenCodex: () => {},
+      onOpenDimmer: () => {},
+      onReturnToLab: () => {},
+      onEndRun: () => {},
+    });
+    pause.show('Paused', {
+      equippedMutagens: [],
+      shield: 0,
+      maxShield: 0,
+      mitosisUsed: false,
+      telemetry: {
+        ...snap,
+        causeOfBreach: null,
+        realDuration: 60,
+        simDuration: 120,
+        atpEarned: 500,
+        dnaPerMin: 10,
+        atpPerMin: 500,
+        plasmidsPerHour: 0,
+      },
+    });
+    expect(pause.el.querySelectorAll('.pause-actions-grid button')).toHaveLength(4);
+    const details = pause.el.querySelector<HTMLDetailsElement>('#pause-autopsy-details')!;
+    expect(details.open).toBe(false);
+    expect(details.classList.contains('hidden')).toBe(false);
+
+    // 5 & 3: AdaptationDeck single-line Integrity, collapsible Autonomic pill, and tab afford dots
+    const sim = new Simulation();
+    sim.startRun({
+      strainId: 1,
+      genomeLevels: {},
+      unlockedTraits: {},
+      researchLevels: { autonomicReflex: 3 },
+    });
+    sim.atp = 500;
+    const deck = new AdaptationDeck({ onPurchase: () => {} });
+    deck.update(sim);
+    expect(deck.el.querySelector('.integrity-label')?.textContent?.trim()).toBe('Integrity');
+    const autoDrawer = deck.el.querySelector('#autonomic-drawer')!;
+    const autoExpandBtn = deck.el.querySelector<HTMLButtonElement>('#autonomic-expand-btn')!;
+    expect(autoDrawer.classList.contains('collapsed')).toBe(true);
+    autoExpandBtn.click();
+    expect(autoDrawer.classList.contains('collapsed')).toBe(false);
+    expect(deck.el.querySelector('#tab-antibodies .tab-afford-dot')?.classList.contains('hidden')).toBe(false);
+
+    // 7: Raised muted text contrast token
+    const css = readFileSync(resolve(process.cwd(), 'src/styles/main.css'), 'utf8');
+    expect(css).toContain('--text-muted: #7b9bb0;');
   });
 });

@@ -31,7 +31,7 @@
   /* Typography */
   --text-primary: #e6f4f7;
   --text-secondary: #98b6c7;
-  --text-muted: #5d7c8f;
+  --text-muted: #7b9bb0;
   --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto,
     'Helvetica Neue', Arial, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco,
@@ -526,11 +526,12 @@ input:focus-visible {
 }
 
 .integrity-label {
-  font-weight: 600;
+  font-weight: 700;
   color: var(--text-secondary);
   text-transform: uppercase;
   letter-spacing: 0.05em;
-  font-size: 10px;
+  font-size: 10.5px;
+  white-space: nowrap;
 }
 
 .integrity-numbers {
@@ -667,13 +668,21 @@ input:focus-visible {
 }
 
 .upgrade-card.affordable {
-  background: linear-gradient(180deg, #132c40 0%, #0f2536 100%);
-  border-color: rgba(56, 232, 214, 0.34);
+  background: linear-gradient(180deg, #16364e 0%, #10293d 100%);
+  border-color: rgba(56, 232, 214, 0.52);
+  border-left: 3px solid var(--aqua-400);
+  box-shadow: 0 3px 12px rgba(56, 232, 214, 0.14);
+}
+
+.lab-screen .upgrade-card.affordable {
+  border-color: rgba(94, 230, 168, 0.52);
+  border-left: 3px solid var(--dna);
+  box-shadow: 0 3px 12px rgba(94, 230, 168, 0.14);
 }
 
 .upgrade-card.affordable:hover {
-  background: linear-gradient(180deg, #183750 0%, #122c40 100%);
-  border-color: rgba(125, 249, 232, 0.52);
+  background: linear-gradient(180deg, #1b415e 0%, #133149 100%);
+  border-color: rgba(125, 249, 232, 0.68);
 }
 
 .upgrade-card.affordable:active {
@@ -681,7 +690,7 @@ input:focus-visible {
 }
 
 .upgrade-card.unaffordable {
-  opacity: 0.72;
+  opacity: 0.62;
 }
 
 .upgrade-card.maxed {
@@ -693,7 +702,7 @@ input:focus-visible {
   background: rgba(8, 20, 31, 0.65);
   border-style: dashed;
   border-color: rgba(152, 182, 199, 0.16);
-  opacity: 0.68;
+  opacity: 0.64;
   cursor: default;
 }
 
@@ -732,7 +741,7 @@ input:focus-visible {
 }
 
 .card-sub {
-  font-size: 9.5px;
+  font-size: 10.5px;
   font-weight: 500;
   color: var(--text-muted);
   line-height: 1.15;
@@ -743,7 +752,7 @@ input:focus-visible {
 
 .card-level {
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 10.5px;
   font-weight: 600;
   color: var(--text-muted);
   white-space: nowrap;
@@ -767,7 +776,7 @@ input:focus-visible {
 
 .card-delta {
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 10.5px;
   color: var(--text-secondary);
 }
 
@@ -804,7 +813,7 @@ input:focus-visible {
 }
 
 .card-buy-tag {
-  font-size: 9.5px;
+  font-size: 10.5px;
   font-weight: 700;
   color: var(--text-muted);
   text-transform: uppercase;
@@ -833,6 +842,7 @@ input:focus-visible {
 }
 
 .tab-btn {
+  position: relative;
   min-height: 46px;
   border-radius: var(--radius-md);
   display: flex;
@@ -917,7 +927,7 @@ input:focus-visible {
 }
 
 .brand-subtitle {
-  font-size: 9.5px;
+  font-size: 10.5px;
   color: var(--text-muted);
   letter-spacing: 0.05em;
   text-transform: uppercase;
@@ -1152,6 +1162,7 @@ input:focus-visible {
 }
 
 .lab-tab-btn {
+  position: relative;
   min-height: 46px;
   padding: 4px 2px;
   border-radius: var(--radius-sm);
@@ -1161,9 +1172,10 @@ input:focus-visible {
   justify-content: center;
   gap: 2px;
   color: var(--text-muted);
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 700;
-  letter-spacing: 0.01em;
+  letter-spacing: -0.02em;
+  white-space: nowrap;
 }
 
 .lab-tab-btn svg {
@@ -2781,7 +2793,7 @@ input:focus-visible {
 }
 
 .autopsy-subhead {
-  font-size: 10px;
+  font-size: 10.5px;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.05em;
@@ -2805,7 +2817,7 @@ input:focus-visible {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 10px;
+  font-size: 10.5px;
 }
 
 .autopsy-bar-label {
@@ -2845,11 +2857,11 @@ input:focus-visible {
 }
 
 .strain-env-badge {
-  font-size: 9px;
+  font-size: 10.5px;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  padding: 1px 6px;
+  padding: 2px 7px;
   border-radius: var(--radius-pill);
   background: rgba(7, 17, 26, 0.65);
   border: 1px solid var(--border-subtle);
@@ -2860,19 +2872,19 @@ input:focus-visible {
 .strain-milestone-track {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 3px;
-  margin-top: 3px;
+  gap: 4px;
+  margin-top: 4px;
 }
 
 .milestone-node {
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 2px 2px;
+  padding: 3px 2px;
   border-radius: 6px;
   background: rgba(7, 17, 26, 0.6);
   border: 1px solid var(--border-subtle);
-  line-height: 1.05;
+  line-height: 1.1;
 }
 
 .milestone-node.claimed {
@@ -2882,7 +2894,7 @@ input:focus-visible {
 
 .milestone-wave {
   font-family: var(--font-mono);
-  font-size: 8.5px;
+  font-size: 10.5px;
   font-weight: 700;
   color: var(--text-muted);
 }
@@ -2893,7 +2905,7 @@ input:focus-visible {
 
 .milestone-reward {
   font-family: var(--font-mono);
-  font-size: 8.5px;
+  font-size: 10.5px;
   font-weight: 700;
   color: var(--text-secondary);
   white-space: nowrap;
@@ -3229,7 +3241,10 @@ input:focus-visible {
 }
 
 .deck-autonomic-bar {
-  flex-wrap: wrap;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+  overflow-x: visible;
 }
 
 /* Onboarding Banner */
@@ -3272,7 +3287,7 @@ input:focus-visible {
 /* HUD DPS/HP Ratio Pill & Matrix Button */
 .hud-dps-pill {
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 10.5px;
   font-weight: 800;
   padding: 3px 8px;
   border-radius: var(--radius-pill);
@@ -3709,5 +3724,255 @@ input:focus-visible {
 .matrix-rule-btn:disabled {
   opacity: 0.45;
 }
+
+/* =========================================================
+   UI POLISH: DRAWERS, TAB DOTS, SUMMARY TABS & PAUSE GRID
+   ========================================================= */
+
+/* Affordable Tab Indicator Dots */
+.tab-afford-dot {
+  position: absolute;
+  top: 6px;
+  right: 10px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--aqua-400);
+  box-shadow: 0 0 6px rgba(56, 232, 214, 0.75);
+  pointer-events: none;
+}
+
+.lab-tab-btn .tab-afford-dot {
+  top: 5px;
+  right: 7px;
+  background: var(--dna);
+  box-shadow: 0 0 6px rgba(94, 230, 168, 0.75);
+}
+
+/* Genome Lab Collapsible Culture Setup */
+.culture-setup-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 6px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.culture-setup-toggle {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  padding: 4px 6px;
+  border-radius: var(--radius-sm);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  text-align: left;
+  transition: background-color 120ms ease;
+}
+
+.culture-setup-toggle:hover {
+  background: rgba(56, 232, 214, 0.06);
+}
+
+.culture-setup-main {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.culture-setup-main .strain-title {
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.culture-setup-summary {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.culture-setup-chevron {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--aqua-300);
+  padding: 4px 7px;
+  border-radius: var(--radius-pill);
+  background: rgba(7, 17, 26, 0.65);
+  border: 1px solid var(--border-subtle);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.culture-setup-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.culture-setup-drawer.collapsed {
+  display: none;
+}
+
+.strain-details-card {
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  background: rgba(7, 17, 26, 0.55);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  text-align: center;
+}
+
+/* Collapsible Autonomic Reflex Bar */
+.auto-top-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.auto-expand-btn {
+  margin-left: auto;
+  min-height: 30px;
+  padding: 0 9px;
+  border-radius: var(--radius-pill);
+  background: rgba(14, 34, 51, 0.8);
+  border: 1px solid var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--aqua-300);
+  white-space: nowrap;
+}
+
+.auto-drawer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(152, 182, 199, 0.09);
+}
+
+.auto-drawer.collapsed {
+  display: none;
+}
+
+/* Run Summary Hero Strip & Segmented Tabs */
+.summary-hero-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.summary-hero-box {
+  text-align: center;
+  padding: 9px 6px;
+  background: rgba(7, 17, 26, 0.72);
+  border-color: var(--border-strong);
+}
+
+.summary-hero-val {
+  font-size: 15px;
+  white-space: nowrap;
+}
+
+.summary-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  padding: 3px;
+  border-radius: var(--radius-md);
+  background: rgba(7, 17, 26, 0.68);
+  border: 1px solid var(--border-subtle);
+}
+
+.summary-tab-btn {
+  min-height: 38px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-muted);
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.summary-tab-btn.active {
+  background: var(--bg-surface-elevated);
+  color: var(--aqua-300);
+  box-shadow: inset 0 0 0 1px rgba(56, 232, 214, 0.35);
+}
+
+.summary-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* Pause Overlay 2x2 Action Grid & Collapsible Autopsy Accordion */
+.pause-actions-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.pause-actions-grid .btn-secondary {
+  padding: 0 8px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.pause-autopsy-accordion {
+  border-radius: var(--radius-md);
+  background: rgba(7, 17, 26, 0.56);
+  border: 1px solid var(--border-subtle);
+  overflow: hidden;
+}
+
+.pause-autopsy-summary {
+  padding: 10px 12px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--aqua-300);
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.pause-autopsy-summary::-webkit-details-marker {
+  display: none;
+}
+
+.pause-autopsy-summary::after {
+  content: '▾';
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.pause-autopsy-accordion[open] .pause-autopsy-summary::after {
+  content: '▴';
+}
+
+.pause-autopsy-accordion .autopsy-section {
+  border: none;
+  border-top: 1px solid var(--border-subtle);
+  border-radius: 0;
+  background: transparent;
+}
+
 
 

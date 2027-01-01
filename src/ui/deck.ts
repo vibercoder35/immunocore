@@ -51,6 +51,8 @@ export class AdaptationDeck {
   private readonly autoBarEl: HTMLElement;
   private readonly autoToggleBtn: HTMLButtonElement;
   private readonly autoPinCountEl: HTMLElement;
+  private readonly autoExpandBtn: HTMLButtonElement;
+  private readonly autoDrawerEl: HTMLElement;
   private readonly autoStrategyBtn: HTMLButtonElement;
   private readonly autoReserveBtn: HTMLButtonElement;
   private readonly autoModeGroupEl: HTMLElement;
@@ -58,9 +60,12 @@ export class AdaptationDeck {
   private readonly gridEl: HTMLElement;
   private readonly multButtons = new Map<BuyMultiplier, HTMLButtonElement>();
   private readonly tabButtons = new Map<StatCategory, HTMLButtonElement>();
+  private readonly tabDots = new Map<StatCategory, HTMLElement>();
   private readonly cards = new Map<StatId, CardRefs>();
   private currentTab: StatCategory = 'antibodies';
   private multiplier: BuyMultiplier = 1;
+  private autoExpanded = false;
+  private lastAutoSummary = 'Cheap';
   private lastTraitSignature = '';
   private lastAutonomicEnabled = false;
   private readonly callbacks: DeckCallbacks;
@@ -75,7 +80,7 @@ export class AdaptationDeck {
       <div class="deck-status-bar">
         <div class="integrity-wrap">
           <div class="integrity-meta">
-            <span class="integrity-label">Membrane Integrity</span>
+            <span class="integrity-label">Integrity</span>
             <span class="integrity-numbers">
               <span id="deck-hp-text">90 / 90</span>
               <span class="integrity-shield hidden" id="deck-shield-text"></span>
@@ -96,15 +101,20 @@ export class AdaptationDeck {
       </div>
 
       <div class="deck-autonomic-bar hidden" id="deck-autonomic-bar">
-        <button type="button" class="auto-toggle-btn" id="autonomic-toggle-btn">AUTO: OFF</button>
-        <span class="auto-pin-count tabular" id="autonomic-pin-count">0/1 Pins</span>
-        <button type="button" class="auto-mode-btn" id="autonomic-strategy-btn" title="Auto-buy strategy">Cheapest</button>
-        <button type="button" class="auto-mode-btn tabular" id="autonomic-reserve-btn" title="Minimum ATP reserve floor">Keep 0</button>
-        <div class="auto-mode-group hidden" id="autonomic-mode-group">
-          ${AUTO_MODES.map(
-            (m) =>
-              `<button type="button" class="auto-mode-btn" data-auto-mode="${m.mode}">${m.label}</button>`,
-          ).join('')}
+        <div class="auto-top-row">
+          <button type="button" class="auto-toggle-btn" id="autonomic-toggle-btn">AUTO: OFF</button>
+          <span class="auto-pin-count tabular" id="autonomic-pin-count">0/1 Pins</span>
+          <button type="button" class="auto-expand-btn tabular" id="autonomic-expand-btn" aria-expanded="false" aria-controls="autonomic-drawer">Rules ▾</button>
+        </div>
+        <div class="auto-drawer collapsed" id="autonomic-drawer">
+          <button type="button" class="auto-mode-btn" id="autonomic-strategy-btn" title="Auto-buy strategy">Cheapest</button>
+          <button type="button" class="auto-mode-btn tabular" id="autonomic-reserve-btn" title="Minimum ATP reserve floor">Keep 0</button>
+          <div class="auto-mode-group hidden" id="autonomic-mode-group">
+            ${AUTO_MODES.map(
+              (m) =>
+                `<button type="button" class="auto-mode-btn" data-auto-mode="${m.mode}">${m.label}</button>`,
+            ).join('')}
+          </div>
         </div>
       </div>
 
@@ -114,18 +124,21 @@ export class AdaptationDeck {
 
       <nav class="tab-bar" aria-label="Adaptation categories">
         <button type="button" class="tab-btn active" data-tab="antibodies" id="tab-antibodies">
+          <span class="tab-afford-dot hidden" aria-hidden="true"></span>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M12 20v-9M12 11L6 5M12 11l6-6"/>
           </svg>
           <span>Antibodies</span>
         </button>
         <button type="button" class="tab-btn" data-tab="membrane" id="tab-membrane">
+          <span class="tab-afford-dot hidden" aria-hidden="true"></span>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
           </svg>
           <span>Membrane</span>
         </button>
         <button type="button" class="tab-btn" data-tab="metabolism" id="tab-metabolism">
+          <span class="tab-afford-dot hidden" aria-hidden="true"></span>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
           </svg>
@@ -142,6 +155,8 @@ export class AdaptationDeck {
     this.autoBarEl = this.el.querySelector('#deck-autonomic-bar')!;
     this.autoToggleBtn = this.el.querySelector('#autonomic-toggle-btn')!;
     this.autoPinCountEl = this.el.querySelector('#autonomic-pin-count')!;
+    this.autoExpandBtn = this.el.querySelector('#autonomic-expand-btn')!;
+    this.autoDrawerEl = this.el.querySelector('#autonomic-drawer')!;
     this.autoStrategyBtn = this.el.querySelector('#autonomic-strategy-btn')!;
     this.autoReserveBtn = this.el.querySelector('#autonomic-reserve-btn')!;
     this.autoModeGroupEl = this.el.querySelector('#autonomic-mode-group')!;
@@ -149,6 +164,14 @@ export class AdaptationDeck {
 
     this.autoToggleBtn.addEventListener('click', () => {
       this.callbacks.onSetAutonomicEnabled?.(!this.lastAutonomicEnabled);
+    });
+    this.autoExpandBtn.addEventListener('click', () => {
+      this.autoExpanded = !this.autoExpanded;
+      this.autoDrawerEl.classList.toggle('collapsed', !this.autoExpanded);
+      this.autoExpandBtn.setAttribute('aria-expanded', String(this.autoExpanded));
+      this.autoExpandBtn.textContent = this.autoExpanded
+        ? 'Hide ▴'
+        : `${this.lastAutoSummary} ▾`;
     });
     this.autoStrategyBtn.addEventListener('click', () => {
       this.callbacks.onCycleAutonomicStrategy?.();
@@ -179,6 +202,8 @@ export class AdaptationDeck {
     this.el.querySelectorAll<HTMLButtonElement>('.tab-btn').forEach((btn) => {
       const tab = btn.dataset.tab as StatCategory;
       this.tabButtons.set(tab, btn);
+      const dot = btn.querySelector<HTMLElement>('.tab-afford-dot');
+      if (dot) this.tabDots.set(tab, dot);
       btn.addEventListener('click', () => this.setTab(tab));
     });
   }
@@ -332,13 +357,23 @@ export class AdaptationDeck {
       this.autoToggleBtn.textContent = sim.autonomicConfig.enabled ? 'AUTO: ON' : 'AUTO: OFF';
       this.autoToggleBtn.classList.toggle('on', sim.autonomicConfig.enabled);
       const pinnedCount = sim.autonomicConfig.pinnedStats.length;
-      this.autoPinCountEl.textContent = `${pinnedCount}/${autoSlots} Pins`;
+      const modeLabel =
+        sim.stats.autonomicCategoryUnlocked && sim.autonomicConfig.mode !== 'pinned'
+          ? AUTO_MODES.find((m) => m.mode === sim.autonomicConfig.mode)?.label ?? 'Pins'
+          : `${pinnedCount}/${autoSlots} Pins`;
+      this.autoPinCountEl.textContent = modeLabel;
       const isRR = sim.autonomicConfig.strategy === 'roundRobin';
       this.autoStrategyBtn.textContent = isRR ? 'Round-Robin' : 'Cheapest';
       this.autoStrategyBtn.classList.toggle('active', isRR);
       const keep = Math.max(0, sim.autonomicConfig.atpReserve ?? 0);
       this.autoReserveBtn.textContent = keep > 0 ? `Keep ${formatInt(keep)}` : 'Keep 0';
       this.autoReserveBtn.classList.toggle('active', keep > 0);
+      const shortStrat = isRR ? 'RR' : 'Cheap';
+      const shortKeep = keep > 0 ? ` · ${formatInt(keep)}` : '';
+      this.lastAutoSummary = `${shortStrat}${shortKeep}`;
+      this.autoExpandBtn.textContent = this.autoExpanded
+        ? 'Hide ▴'
+        : `${this.lastAutoSummary} ▾`;
       this.autoModeGroupEl.classList.toggle('hidden', !sim.stats.autonomicCategoryUnlocked);
       this.autoModeBtns.forEach((b, m) => {
         b.classList.toggle('active', sim.autonomicConfig.mode === m);
@@ -386,6 +421,23 @@ export class AdaptationDeck {
         refs.root.classList.toggle('affordable', info.canAfford);
         refs.root.classList.toggle('unaffordable', !info.canAfford);
       }
+    }
+
+    // Update affordable indicator dots across all 3 category tabs
+    const allTabs: readonly StatCategory[] = ['antibodies', 'membrane', 'metabolism'];
+    for (const cat of allTabs) {
+      let hasAfford = false;
+      for (const def of STATS_BY_CATEGORY[cat]) {
+        if (!isStatUnlocked(def, sim.unlockedTraits)) continue;
+        const runLvl = sim.runLevels[def.id] ?? 0;
+        const totalLvl = getTotalLevel(def.id, sim.genomeLevels, sim.runLevels);
+        const info = computeBulkPurchase(def, totalLvl, runLvl, sim.atp, 1, 'atp');
+        if (!info.isMaxed && info.canAfford) {
+          hasAfford = true;
+          break;
+        }
+      }
+      this.tabDots.get(cat)?.classList.toggle('hidden', !hasAfford);
     }
   }
 }

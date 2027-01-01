@@ -41,6 +41,10 @@ export class ToastManager {
       window.setTimeout(() => item.remove(), 280);
     }, duration);
   }
+
+  public clear(): void {
+    this.el.innerHTML = '';
+  }
 }
 
 export interface PauseModalCallbacks {
@@ -69,6 +73,7 @@ export class PauseOverlay {
   private readonly loadoutChips: HTMLElement;
   private readonly perksWrap: HTMLElement;
   private readonly perkChips: HTMLElement;
+  private readonly autopsyDetails: HTMLDetailsElement;
   private readonly autopsyWrap: HTMLElement;
   private readonly codexBtn: HTMLButtonElement;
   private readonly dimmerBtn: HTMLButtonElement;
@@ -94,14 +99,19 @@ export class PauseOverlay {
             <div class="lab-section-label">Active Evolution Perks</div>
             <div class="perk-chips-row" id="pause-perk-chips"></div>
           </div>
-          <div id="pause-autopsy-wrap" class="hidden"></div>
           <div class="pause-actions">
-            <button type="button" class="btn-secondary hidden" id="pause-codex-btn">Specimen Codex &amp; Multipliers</button>
-            <button type="button" class="btn-secondary hidden" id="pause-dimmer-btn">Microscope Dimmer (OLED)</button>
-            <button type="button" class="btn-secondary" id="pause-settings-btn">Settings &amp; Saves</button>
-            <button type="button" class="btn-secondary hidden" id="pause-lab-btn">Save &amp; Genome Lab</button>
+            <div class="pause-actions-grid">
+              <button type="button" class="btn-secondary hidden" id="pause-codex-btn">🔬 Codex</button>
+              <button type="button" class="btn-secondary hidden" id="pause-dimmer-btn">☾ OLED Dimmer</button>
+              <button type="button" class="btn-secondary" id="pause-settings-btn">⚙ Settings</button>
+              <button type="button" class="btn-secondary hidden" id="pause-lab-btn">🧬 Save &amp; Lab</button>
+            </div>
             <button type="button" class="btn-danger hidden" id="pause-end-btn">End Run &amp; Bank DNA</button>
           </div>
+          <details class="pause-autopsy-accordion hidden" id="pause-autopsy-details">
+            <summary class="pause-autopsy-summary">Run Autopsy &amp; Telemetry</summary>
+            <div id="pause-autopsy-wrap"></div>
+          </details>
         </div>
         <div class="modal-footer">
           <button type="button" class="btn-primary" style="flex:1" id="pause-resume-btn">Resume Culture</button>
@@ -114,6 +124,7 @@ export class PauseOverlay {
     this.loadoutChips = this.el.querySelector('#pause-mutagen-chips')!;
     this.perksWrap = this.el.querySelector('#pause-perks-wrap')!;
     this.perkChips = this.el.querySelector('#pause-perk-chips')!;
+    this.autopsyDetails = this.el.querySelector('#pause-autopsy-details')!;
     this.autopsyWrap = this.el.querySelector('#pause-autopsy-wrap')!;
     this.codexBtn = this.el.querySelector('#pause-codex-btn')!;
     this.dimmerBtn = this.el.querySelector('#pause-dimmer-btn')!;
@@ -178,10 +189,12 @@ export class PauseOverlay {
 
     if (loadout?.telemetry) {
       this.autopsyWrap.innerHTML = renderAutopsyHtml(loadout.telemetry);
-      this.autopsyWrap.classList.remove('hidden');
+      this.autopsyDetails.open = false;
+      this.autopsyDetails.classList.remove('hidden');
     } else {
       this.autopsyWrap.innerHTML = '';
-      this.autopsyWrap.classList.add('hidden');
+      this.autopsyDetails.open = false;
+      this.autopsyDetails.classList.add('hidden');
     }
 
     this.el.classList.remove('hidden');
@@ -303,57 +316,87 @@ export class RunSummaryModal {
           <div class="perk-chips-row">${perksHtml}</div>
         </div>`
       : '';
+    const hasTelemetry = Boolean(summary.telemetry);
     const autopsySection = summary.telemetry ? renderAutopsyHtml(summary.telemetry) : '';
 
     this.bodyEl.innerHTML = `
       <div class="summary-badges">${badges.join('')}</div>
-      <div class="stats-grid">
-        <div class="stat-box">
-          <span class="stat-box-label">Wave Reached</span>
-          <span class="stat-box-value">${summary.waveReached}</span>
+      <div class="summary-hero-grid" id="summary-hero-grid">
+        <div class="stat-box summary-hero-box">
+          <span class="stat-box-label">Wave</span>
+          <span class="stat-box-value summary-hero-val">${summary.waveReached}</span>
         </div>
-        <div class="stat-box">
-          <span class="stat-box-label">Duration</span>
-          <span class="stat-box-value">${formatDuration(summary.duration)}</span>
-        </div>
-        <div class="stat-box">
-          <span class="stat-box-label">Pathogens Lysed</span>
-          <span class="stat-box-value">${formatInt(summary.kills)}</span>
-        </div>
-        <div class="stat-box">
-          <span class="stat-box-label">Superbugs</span>
-          <span class="stat-box-value">${formatInt(summary.bossKills)}</span>
-        </div>
-        <div class="stat-box">
-          <span class="stat-box-label">Peak DPS</span>
-          <span class="stat-box-value">${formatInt(summary.peakDps)}</span>
-        </div>
-        <div class="stat-box">
-          <span class="stat-box-label">ATP Spent</span>
-          <span class="stat-box-value atp">⚡ ${formatInt(summary.atpSpent)}</span>
-        </div>
-        <div class="stat-box">
-          <span class="stat-box-label">DNA · Kills</span>
-          <span class="stat-box-value dna">+${formatInt(summary.dnaFromKills)}</span>
-        </div>
-        <div class="stat-box">
-          <span class="stat-box-label">DNA · Waves/Boss</span>
-          <span class="stat-box-value dna">+${formatInt(summary.dnaFromWaves + summary.dnaFromBosses + (summary.dnaFromMilestones ?? 0))}</span>
-        </div>
-      </div>
-      <div class="summary-currency-row">
-        <div class="stat-box" style="text-align:center; padding:10px;">
+        <div class="stat-box summary-hero-box">
           <span class="stat-box-label">DNA Banked</span>
-          <span class="stat-box-value dna" style="font-size:18px;">🧬 +${formatInt(summary.totalDnaEarned)}</span>
+          <span class="stat-box-value dna summary-hero-val">🧬 +${formatInt(summary.totalDnaEarned)}</span>
         </div>
-        <div class="stat-box" style="text-align:center; padding:10px;">
+        <div class="stat-box summary-hero-box">
           <span class="stat-box-label">Plasmids</span>
-          <span class="stat-box-value plasmid" style="font-size:18px;">🧪 +${formatInt(summary.totalPlasmidsEarned)}</span>
+          <span class="stat-box-value plasmid summary-hero-val">🧪 +${formatInt(summary.totalPlasmidsEarned)}</span>
         </div>
       </div>
-      ${perksSection}
-      ${autopsySection}
+      ${
+        hasTelemetry
+          ? `<div class="summary-tabs" role="tablist" aria-label="Run summary sections">
+              <button type="button" role="tab" class="summary-tab-btn active" id="summary-tab-overview" aria-selected="true">Overview</button>
+              <button type="button" role="tab" class="summary-tab-btn" id="summary-tab-autopsy" aria-selected="false">Autopsy</button>
+            </div>`
+          : ''
+      }
+      <div class="summary-panel" id="summary-panel-overview">
+        <div class="stats-grid">
+          <div class="stat-box">
+            <span class="stat-box-label">Duration</span>
+            <span class="stat-box-value">${formatDuration(summary.duration)}</span>
+          </div>
+          <div class="stat-box">
+            <span class="stat-box-label">Pathogens Lysed</span>
+            <span class="stat-box-value">${formatInt(summary.kills)}</span>
+          </div>
+          <div class="stat-box">
+            <span class="stat-box-label">Superbugs</span>
+            <span class="stat-box-value">${formatInt(summary.bossKills)}</span>
+          </div>
+          <div class="stat-box">
+            <span class="stat-box-label">Peak DPS</span>
+            <span class="stat-box-value">${formatInt(summary.peakDps)}</span>
+          </div>
+          <div class="stat-box">
+            <span class="stat-box-label">ATP Spent</span>
+            <span class="stat-box-value atp">⚡ ${formatInt(summary.atpSpent)}</span>
+          </div>
+          <div class="stat-box">
+            <span class="stat-box-label">DNA · Kills / Bonus</span>
+            <span class="stat-box-value dna">+${formatInt(summary.dnaFromKills)} / +${formatInt(summary.dnaFromWaves + summary.dnaFromBosses + (summary.dnaFromMilestones ?? 0))}</span>
+          </div>
+        </div>
+        ${perksSection}
+      </div>
+      ${
+        hasTelemetry
+          ? `<div class="summary-panel hidden" id="summary-panel-autopsy">${autopsySection}</div>`
+          : ''
+      }
     `;
+
+    if (hasTelemetry) {
+      const ovTab = this.bodyEl.querySelector<HTMLButtonElement>('#summary-tab-overview')!;
+      const auTab = this.bodyEl.querySelector<HTMLButtonElement>('#summary-tab-autopsy')!;
+      const ovPanel = this.bodyEl.querySelector<HTMLElement>('#summary-panel-overview')!;
+      const auPanel = this.bodyEl.querySelector<HTMLElement>('#summary-panel-autopsy')!;
+      const setTab = (tab: 'overview' | 'autopsy') => {
+        const isOv = tab === 'overview';
+        ovTab.classList.toggle('active', isOv);
+        ovTab.setAttribute('aria-selected', String(isOv));
+        auTab.classList.toggle('active', !isOv);
+        auTab.setAttribute('aria-selected', String(!isOv));
+        ovPanel.classList.toggle('hidden', !isOv);
+        auPanel.classList.toggle('hidden', isOv);
+        this.bodyEl.scrollTop = 0;
+      };
+      ovTab.addEventListener('click', () => setTab('overview'));
+      auTab.addEventListener('click', () => setTab('autopsy'));
+    }
 
     this.el.classList.remove('hidden');
     this.bodyEl.scrollTop = 0;

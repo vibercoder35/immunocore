@@ -1,6 +1,6 @@
 import { formatInt, formatNumber, formatStatValue } from '../data/format';
 import { getStrainMilestones, isMutagenBayUnlocked } from '../data/mutagens';
-import { CORE_PHENOTYPE_DEFINITIONS } from '../data/phenotypes';
+import { CORE_PHENOTYPE_DEFINITIONS, CORE_PHENOTYPE_MAP } from '../data/phenotypes';
 import {
   BIOHAZARD_PRESSURE_DEFS,
   computePressureModifiers,
@@ -59,6 +59,10 @@ export class GenomeLabView {
   private readonly dnaEl: HTMLElement;
   private readonly plasmidsEl: HTMLElement;
   private readonly strainTitleEl: HTMLElement;
+  private readonly setupSummaryEl: HTMLElement;
+  private readonly setupToggleBtn: HTMLButtonElement;
+  private readonly setupChevronEl: HTMLElement;
+  private readonly setupDrawerEl: HTMLElement;
   private readonly strainEnvBadgeEl: HTMLElement;
   private readonly strainStatsEl: HTMLElement;
   private readonly strainRecordEl: HTMLElement;
@@ -76,9 +80,10 @@ export class GenomeLabView {
   private readonly scrollEl: HTMLElement;
   private readonly multButtons = new Map<BuyMultiplier, HTMLButtonElement>();
   private readonly tabButtons = new Map<LabTab, HTMLButtonElement>();
-
+  private readonly tabDots = new Map<LabTab, HTMLElement>();
   private currentTab: LabTab = 'antibodies';
   private multiplier: BuyMultiplier = 1;
+  private setupExpanded = false;
   private readonly callbacks: LabCallbacks;
 
   constructor(callbacks: LabCallbacks) {
@@ -114,22 +119,32 @@ export class GenomeLabView {
         </div>
       </header>
 
-      <section class="strain-section" aria-label="Strain selector">
-        <div class="strain-card">
+      <section class="strain-section" aria-label="Culture setup and strain selector">
+        <div class="culture-setup-bar" id="culture-setup-bar">
           <button type="button" class="strain-nav-btn" id="strain-prev" aria-label="Previous strain">‹</button>
-          <div class="strain-info">
+          <button type="button" class="culture-setup-toggle" id="culture-setup-toggle" aria-expanded="false" aria-controls="culture-setup-drawer">
+            <span class="culture-setup-main">
+              <span class="strain-title" id="strain-title">Strain I · Mild Flora</span>
+              <span class="culture-setup-summary tabular" id="culture-setup-summary">Best W0 · Macro</span>
+            </span>
+            <span class="culture-setup-chevron" id="culture-setup-chevron">Setup ▾</span>
+          </button>
+          <button type="button" class="strain-nav-btn" id="strain-next" aria-label="Next strain">›</button>
+        </div>
+
+        <div class="culture-setup-drawer collapsed" id="culture-setup-drawer">
+          <div class="strain-details-card">
             <div class="strain-title-row">
-              <div class="strain-title" id="strain-title">Strain I · Mild Flora</div>
               <span class="strain-env-badge" id="strain-env-badge">Neutral Culture</span>
+              <div class="strain-stats" id="strain-stats"></div>
             </div>
-            <div class="strain-stats" id="strain-stats"></div>
             <div class="strain-record" id="strain-record">Best Wave: 0</div>
             <div class="strain-milestone-track" id="strain-milestone-track" aria-label="Strain milestones"></div>
           </div>
-          <button type="button" class="strain-nav-btn" id="strain-next" aria-label="Next strain">›</button>
+          <div class="phenotype-strip" id="phenotype-strip" aria-label="Immune Core Phenotypes"></div>
+          <div class="pressure-strip hidden" id="pressure-strip" aria-label="Strain 5 Biohazard Pressure modifiers"></div>
         </div>
-        <div class="phenotype-strip" id="phenotype-strip" aria-label="Immune Core Phenotypes"></div>
-        <div class="pressure-strip hidden" id="pressure-strip" aria-label="Strain 5 Biohazard Pressure modifiers"></div>
+
         <div class="strain-cta-row">
           <button type="button" class="btn-resume hidden" id="lab-resume-btn">Resume Wave 1</button>
           <button type="button" class="btn-primary" id="lab-start-btn">Begin Run</button>
@@ -158,30 +173,35 @@ export class GenomeLabView {
 
       <nav class="lab-tabs" aria-label="Genome Lab tabs">
         <button type="button" class="lab-tab-btn active" data-tab="antibodies" id="lab-tab-antibodies">
+          <span class="tab-afford-dot hidden" aria-hidden="true"></span>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M12 20v-9M12 11L6 5M12 11l6-6"/>
           </svg>
-          <span>Attack</span>
+          <span>Antibodies</span>
         </button>
         <button type="button" class="lab-tab-btn" data-tab="membrane" id="lab-tab-membrane">
+          <span class="tab-afford-dot hidden" aria-hidden="true"></span>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
           </svg>
-          <span>Defense</span>
+          <span>Membrane</span>
         </button>
         <button type="button" class="lab-tab-btn" data-tab="metabolism" id="lab-tab-metabolism">
+          <span class="tab-afford-dot hidden" aria-hidden="true"></span>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
           </svg>
-          <span>Utility</span>
+          <span>Metabolism</span>
         </button>
         <button type="button" class="lab-tab-btn" data-tab="research" id="lab-tab-research">
+          <span class="tab-afford-dot hidden" aria-hidden="true"></span>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 1.8 3h10.4a2 2 0 0 0 1.8-3l-5-9V3"/>
           </svg>
           <span>Research</span>
         </button>
         <button type="button" class="lab-tab-btn" data-tab="responses" id="lab-tab-responses">
+          <span class="tab-afford-dot hidden" aria-hidden="true"></span>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="9"/>
             <path d="M12 7v5l3 2"/>
@@ -194,6 +214,10 @@ export class GenomeLabView {
     this.dnaEl = this.el.querySelector('#lab-dna-total')!;
     this.plasmidsEl = this.el.querySelector('#lab-plasmids-total')!;
     this.strainTitleEl = this.el.querySelector('#strain-title')!;
+    this.setupSummaryEl = this.el.querySelector('#culture-setup-summary')!;
+    this.setupToggleBtn = this.el.querySelector('#culture-setup-toggle')!;
+    this.setupChevronEl = this.el.querySelector('#culture-setup-chevron')!;
+    this.setupDrawerEl = this.el.querySelector('#culture-setup-drawer')!;
     this.strainEnvBadgeEl = this.el.querySelector('#strain-env-badge')!;
     this.strainStatsEl = this.el.querySelector('#strain-stats')!;
     this.strainRecordEl = this.el.querySelector('#strain-record')!;
@@ -214,6 +238,11 @@ export class GenomeLabView {
     this.mutagenBtn.addEventListener('click', callbacks.onOpenMutagenBay);
     this.codexBtn.addEventListener('click', () => callbacks.onOpenCodex?.());
 
+    this.setupToggleBtn.addEventListener('click', () => {
+      this.setupExpanded = !this.setupExpanded;
+      this.syncSetupDrawer();
+    });
+
     this.el.querySelectorAll<HTMLButtonElement>('#lab-mult-group .mult-btn').forEach((btn) => {
       const raw = btn.dataset.mult!;
       const mult: BuyMultiplier = raw === 'MAX' ? 'MAX' : (Number(raw) as 1 | 5 | 10);
@@ -228,6 +257,8 @@ export class GenomeLabView {
     this.el.querySelectorAll<HTMLButtonElement>('.lab-tab-btn').forEach((btn) => {
       const tab = btn.dataset.tab as LabTab;
       this.tabButtons.set(tab, btn);
+      const dot = btn.querySelector<HTMLElement>('.tab-afford-dot');
+      if (dot) this.tabDots.set(tab, dot);
       btn.addEventListener('click', () => {
         this.currentTab = tab;
         this.tabButtons.forEach((b, k) => b.classList.toggle('active', k === tab));
@@ -261,6 +292,12 @@ export class GenomeLabView {
 
   private lastSave: SaveData | null = null;
 
+  private syncSetupDrawer(): void {
+    this.setupDrawerEl.classList.toggle('collapsed', !this.setupExpanded);
+    this.setupToggleBtn.setAttribute('aria-expanded', String(this.setupExpanded));
+    this.setupChevronEl.textContent = this.setupExpanded ? 'Hide ▴' : 'Setup ▾';
+  }
+
   private renderPending(): void {
     if (this.lastSave) this.render(this.lastSave);
   }
@@ -290,9 +327,19 @@ export class GenomeLabView {
     const strain = getStrain(save.selectedStrain);
     const unlocked = strain.id <= save.unlockedStrains;
     const bestWave = save.highestWaveByStrain[String(strain.id)] ?? 0;
+    const phenoDef = CORE_PHENOTYPE_MAP[save.selectedPhenotype] ?? CORE_PHENOTYPE_MAP.macrophage;
 
     this.strainTitleEl.textContent = strain.name;
     this.strainTitleEl.style.color = unlocked ? strain.tintHex : '#8aa9bc';
+    const pressureTag =
+      strain.id === 5 && unlocked && save.pressureModifiers.length > 0
+        ? ` · ${save.pressureModifiers.length}P`
+        : '';
+    this.setupSummaryEl.textContent = unlocked
+      ? `W${bestWave} · DNA ×${formatNumber(strain.dnaMult, 1)} · ${phenoDef.shortName}${pressureTag}`
+      : `Locked · W${STRAIN_UNLOCK_WAVE} on S${strain.id - 1}`;
+    this.syncSetupDrawer();
+
     this.strainEnvBadgeEl.textContent = strain.environment.name;
     this.strainEnvBadgeEl.title = strain.environment.description;
     this.strainEnvBadgeEl.style.borderColor = unlocked ? `${strain.tintHex}55` : '';
@@ -407,7 +454,50 @@ export class GenomeLabView {
       this.renderResponsesTab(save);
     }
 
+    this.updateTabAffordDots(save);
     this.appendCrisprCard(save);
+  }
+
+  private updateTabAffordDots(save: SaveData): void {
+    const statCategories: readonly StatCategory[] = ['antibodies', 'membrane', 'metabolism'];
+    for (const cat of statCategories) {
+      let hasAfford = TRAIT_DEFINITIONS.some(
+        (t) => t.category === cat && !save.unlockedTraits[t.id] && save.dna >= t.unlockCostDna,
+      );
+      if (!hasAfford) {
+        for (const def of STATS_BY_CATEGORY[cat]) {
+          if (!isStatUnlocked(def, save.unlockedTraits)) continue;
+          const level = save.genomeLevels[def.id] ?? 0;
+          const info = computeBulkPurchase(def, level, level, save.dna, 1, 'dna');
+          if (!info.isMaxed && info.canAfford) {
+            hasAfford = true;
+            break;
+          }
+        }
+      }
+      this.tabDots.get(cat)?.classList.toggle('hidden', !hasAfford);
+    }
+
+    const researchDefs = this.callbacks.getResearchDefs?.() ?? [];
+    const hasResearchAfford = researchDefs.some((r) => {
+      const lvl = save.researchLevels[r.id] ?? 0;
+      if (lvl >= r.maxLevel) return false;
+      const cost = Math.round(r.baseCostDna * Math.pow(r.growth, lvl));
+      return save.dna >= cost;
+    });
+    this.tabDots.get('research')?.classList.toggle('hidden', !hasResearchAfford);
+
+    const responseDefs = this.callbacks.getResponseDefs?.() ?? [];
+    const hasResponseAfford = responseDefs.some((resp) => {
+      const lvl = save.responseLevels[resp.id] ?? 0;
+      if (lvl >= resp.maxLevel) return false;
+      const cost =
+        lvl === 0
+          ? resp.unlockCostDna
+          : Math.round(resp.upgradeBaseCostDna * Math.pow(resp.upgradeGrowth, lvl - 1));
+      return save.dna >= cost;
+    });
+    this.tabDots.get('responses')?.classList.toggle('hidden', !hasResponseAfford);
   }
 
   private appendCrisprCard(save: SaveData): void {

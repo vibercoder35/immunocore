@@ -515,6 +515,7 @@ const sim = new Simulation({
     syncAmbientMood();
 
     pauseOverlay.hide();
+    toasts.clear();
     summaryModal.show(summary);
 
     if ((save.researchLevels.autoReInoculate ?? 0) >= 1 && save.settings.autoReInoculate) {
