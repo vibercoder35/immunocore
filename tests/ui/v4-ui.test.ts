@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { createDefaultSave } from '../../src/storage/save';
 import { CodexModal } from '../../src/ui/codex';
@@ -310,5 +312,57 @@ describe('v4 UI Components', () => {
     expect(save.settings.ambientEnabled).toBe(true);
     expect(save.settings.ambientVolume).toBeCloseTo(0.6);
     expect(save.settings.autoReInoculate).toBe(true);
+  });
+
+  it('resets RunSummaryModal scrollTop on show() and preserves modal scroll/flex CSS rules', () => {
+    const summaryModal = new RunSummaryModal({
+      onRetry: () => {},
+      onLab: () => {},
+    });
+    const fakeSummary: RunSummary = {
+      strainId: 1,
+      waveReached: 20,
+      isNewRecord: false,
+      unlockedStrainId: null,
+      unlockedMutagenBay: false,
+      duration: 240,
+      kills: 489,
+      bossKills: 2,
+      atpSpent: 7037,
+      peakDps: 7455,
+      dnaFromKills: 3829,
+      dnaFromWaves: 800,
+      dnaFromBosses: 387,
+      totalDnaEarned: 5016,
+      plasmidsFromBosses: 3,
+      plasmidsFromMilestones: 0,
+      totalPlasmidsEarned: 3,
+    };
+
+    summaryModal.show(fakeSummary);
+    const bodyEl = summaryModal.el.querySelector<HTMLElement>('#summary-body')!;
+    bodyEl.scrollTop = 260;
+    expect(bodyEl.scrollTop).toBe(260);
+    summaryModal.show(fakeSummary);
+    expect(bodyEl.scrollTop).toBe(0);
+
+    const css = readFileSync(resolve(process.cwd(), 'src/styles/main.css'), 'utf8');
+    const ruleBody = (selector: string): string => {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const match = css.match(new RegExp(`${escaped}\\s*\\{([^}]*)\\}`));
+      expect(match, `Missing CSS block for ${selector}`).not.toBeNull();
+      return match![1];
+    };
+
+    expect(ruleBody('.modal-header')).toMatch(/flex-shrink:\s*0/);
+    expect(ruleBody('.modal-footer')).toMatch(/flex-shrink:\s*0/);
+    expect(ruleBody('.summary-autoretry-bar')).toMatch(/flex-shrink:\s*0/);
+    expect(ruleBody('.modal-body > *')).toMatch(/flex-shrink:\s*0/);
+
+    const modalBody = ruleBody('.modal-body');
+    expect(modalBody).toMatch(/flex:\s*1\s+1\s+auto/);
+    expect(modalBody).toMatch(/overflow-y:\s*auto/);
+    expect(modalBody).toMatch(/overscroll-behavior:\s*contain/);
+    expect(modalBody).toMatch(/touch-action:\s*pan-y/);
   });
 });

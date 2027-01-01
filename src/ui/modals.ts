@@ -185,6 +185,8 @@ export class PauseOverlay {
     }
 
     this.el.classList.remove('hidden');
+    const body = this.el.querySelector<HTMLElement>('.modal-body');
+    if (body) body.scrollTop = 0;
   }
 
   public hide(): void {
@@ -354,6 +356,7 @@ export class RunSummaryModal {
     `;
 
     this.el.classList.remove('hidden');
+    this.bodyEl.scrollTop = 0;
   }
 
   public hide(): void {
@@ -762,6 +765,8 @@ export class SettingsModal {
     this.resetArmed = false;
     this.resetBtn.textContent = 'Reset All Progress';
     this.el.classList.remove('hidden');
+    const body = this.el.querySelector<HTMLElement>('.modal-body');
+    if (body) body.scrollTop = 0;
   }
 
   public hide(): void {
