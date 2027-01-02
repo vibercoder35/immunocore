@@ -4,6 +4,7 @@ import {
   computeBulkPurchase,
   evaluateStatValue,
   isStatUnlocked,
+  STAT_MAP,
   STATS_BY_CATEGORY,
   TRAIT_MAP,
 } from '../data/upgrades';
@@ -18,7 +19,9 @@ export interface DeckCallbacks {
   onSetAutonomicEnabled?: (enabled: boolean) => void;
   onSetAutonomicMode?: (mode: 'pinned' | StatCategory) => void;
   onCycleAutonomicStrategy?: () => void;
+  onCycleAutonomicBuyAmount?: () => void;
   onCycleAutonomicReserve?: () => void;
+  onPromotePinnedStat?: (id: StatId) => void;
 }
 
 interface CardRefs {
@@ -54,8 +57,10 @@ export class AdaptationDeck {
   private readonly autoExpandBtn: HTMLButtonElement;
   private readonly autoDrawerEl: HTMLElement;
   private readonly autoStrategyBtn: HTMLButtonElement;
+  private readonly autoBuyAmountBtn: HTMLButtonElement;
   private readonly autoReserveBtn: HTMLButtonElement;
   private readonly autoModeGroupEl: HTMLElement;
+  private readonly autoPriorityRowEl: HTMLElement;
   private readonly autoModeBtns = new Map<'pinned' | StatCategory, HTMLButtonElement>();
   private readonly gridEl: HTMLElement;
   private readonly multButtons = new Map<BuyMultiplier, HTMLButtonElement>();
@@ -66,6 +71,7 @@ export class AdaptationDeck {
   private multiplier: BuyMultiplier = 1;
   private autoExpanded = false;
   private lastAutoSummary = 'Cheap';
+  private lastPrioritySig = '';
   private lastTraitSignature = '';
   private lastAutonomicEnabled = false;
   private readonly callbacks: DeckCallbacks;
@@ -108,6 +114,7 @@ export class AdaptationDeck {
         </div>
         <div class="auto-drawer collapsed" id="autonomic-drawer">
           <button type="button" class="auto-mode-btn" id="autonomic-strategy-btn" title="Auto-buy strategy">Cheapest</button>
+          <button type="button" class="auto-mode-btn tabular" id="autonomic-buy-amount-btn" title="Levels purchased per auto-buy">Buy x1</button>
           <button type="button" class="auto-mode-btn tabular" id="autonomic-reserve-btn" title="Minimum ATP reserve floor">Keep 0</button>
           <div class="auto-mode-group hidden" id="autonomic-mode-group">
             ${AUTO_MODES.map(
@@ -115,6 +122,7 @@ export class AdaptationDeck {
                 `<button type="button" class="auto-mode-btn" data-auto-mode="${m.mode}">${m.label}</button>`,
             ).join('')}
           </div>
+          <div class="auto-priority-row hidden" id="autonomic-priority-row" aria-label="Pinned auto-buy priority order"></div>
         </div>
       </div>
 
@@ -158,8 +166,10 @@ export class AdaptationDeck {
     this.autoExpandBtn = this.el.querySelector('#autonomic-expand-btn')!;
     this.autoDrawerEl = this.el.querySelector('#autonomic-drawer')!;
     this.autoStrategyBtn = this.el.querySelector('#autonomic-strategy-btn')!;
+    this.autoBuyAmountBtn = this.el.querySelector('#autonomic-buy-amount-btn')!;
     this.autoReserveBtn = this.el.querySelector('#autonomic-reserve-btn')!;
     this.autoModeGroupEl = this.el.querySelector('#autonomic-mode-group')!;
+    this.autoPriorityRowEl = this.el.querySelector('#autonomic-priority-row')!;
     this.gridEl = this.el.querySelector('#deck-upgrade-grid')!;
 
     this.autoToggleBtn.addEventListener('click', () => {
@@ -175,6 +185,9 @@ export class AdaptationDeck {
     });
     this.autoStrategyBtn.addEventListener('click', () => {
       this.callbacks.onCycleAutonomicStrategy?.();
+    });
+    this.autoBuyAmountBtn.addEventListener('click', () => {
+      this.callbacks.onCycleAutonomicBuyAmount?.();
     });
     this.autoReserveBtn.addEventListener('click', () => {
       this.callbacks.onCycleAutonomicReserve?.();
@@ -362,15 +375,38 @@ export class AdaptationDeck {
           ? AUTO_MODES.find((m) => m.mode === sim.autonomicConfig.mode)?.label ?? 'Pins'
           : `${pinnedCount}/${autoSlots} Pins`;
       this.autoPinCountEl.textContent = modeLabel;
-      const isRR = sim.autonomicConfig.strategy === 'roundRobin';
-      this.autoStrategyBtn.textContent = isRR ? 'Round-Robin' : 'Cheapest';
-      this.autoStrategyBtn.classList.toggle('active', isRR);
+      const strategy =
+        sim.autonomicConfig.strategy === 'roundRobin'
+          ? 'roundRobin'
+          : sim.autonomicConfig.strategy === 'priority'
+            ? 'priority'
+            : 'cheapest';
+      const stratLabel =
+        strategy === 'roundRobin'
+          ? 'Round-Robin'
+          : strategy === 'priority'
+            ? 'Priority'
+            : 'Cheapest';
+      this.autoStrategyBtn.textContent = stratLabel;
+      this.autoStrategyBtn.classList.toggle('active', strategy !== 'cheapest');
+
+      const buyAmt =
+        sim.autonomicConfig.buyAmount === 10
+          ? 10
+          : sim.autonomicConfig.buyAmount === 'MAX'
+            ? 'MAX'
+            : 1;
+      this.autoBuyAmountBtn.textContent = buyAmt === 'MAX' ? 'Buy MAX' : `Buy x${buyAmt}`;
+      this.autoBuyAmountBtn.classList.toggle('active', buyAmt !== 1);
+
       const keep = Math.max(0, sim.autonomicConfig.atpReserve ?? 0);
       this.autoReserveBtn.textContent = keep > 0 ? `Keep ${formatInt(keep)}` : 'Keep 0';
       this.autoReserveBtn.classList.toggle('active', keep > 0);
-      const shortStrat = isRR ? 'RR' : 'Cheap';
+
+      const shortStrat = strategy === 'roundRobin' ? 'RR' : strategy === 'priority' ? 'Prio' : 'Cheap';
+      const shortBuy = buyAmt === 'MAX' ? ' · MAX' : buyAmt === 10 ? ' · x10' : '';
       const shortKeep = keep > 0 ? ` · ${formatInt(keep)}` : '';
-      this.lastAutoSummary = `${shortStrat}${shortKeep}`;
+      this.lastAutoSummary = `${shortStrat}${shortBuy}${shortKeep}`;
       this.autoExpandBtn.textContent = this.autoExpanded
         ? 'Hide ▴'
         : `${this.lastAutoSummary} ▾`;
@@ -378,6 +414,39 @@ export class AdaptationDeck {
       this.autoModeBtns.forEach((b, m) => {
         b.classList.toggle('active', sim.autonomicConfig.mode === m);
       });
+
+      const showPriorityChips =
+        (!sim.stats.autonomicCategoryUnlocked || sim.autonomicConfig.mode === 'pinned') &&
+        sim.autonomicConfig.pinnedStats.length >= 2;
+      this.autoPriorityRowEl.classList.toggle('hidden', !showPriorityChips);
+      if (showPriorityChips) {
+        const pinnedList = sim.autonomicConfig.pinnedStats.slice(0, autoSlots);
+        const prioSig = pinnedList.join(',');
+        if (prioSig !== this.lastPrioritySig) {
+          this.lastPrioritySig = prioSig;
+          this.autoPriorityRowEl.innerHTML = '';
+          const label = document.createElement('span');
+          label.className = 'auto-priority-label';
+          label.textContent = 'Order:';
+          this.autoPriorityRowEl.appendChild(label);
+          pinnedList.forEach((statId, idx) => {
+            const chip = document.createElement('button');
+            chip.type = 'button';
+            chip.className = idx === 0 ? 'auto-priority-chip first' : 'auto-priority-chip';
+            chip.dataset.statId = statId;
+            chip.disabled = idx === 0;
+            chip.title = idx === 0 ? 'Top auto-buy priority' : 'Tap to move up in priority';
+            const rankText = idx === 0 ? '#1' : `↑#${idx + 1}`;
+            chip.innerHTML = `<span class="auto-prio-rank">${rankText}</span><span>${STAT_MAP[statId]?.name ?? statId}</span>`;
+            if (idx > 0) {
+              chip.addEventListener('click', () => {
+                this.callbacks.onPromotePinnedStat?.(statId);
+              });
+            }
+            this.autoPriorityRowEl.appendChild(chip);
+          });
+        }
+      }
     }
 
     this.ensureCardsBuilt(sim);
@@ -397,12 +466,17 @@ export class AdaptationDeck {
         genomeLvl > 0 ? `Lv ${runLvl} (+${genomeLvl})` : `Lv ${totalLvl}`;
       refs.valueEl.textContent = formatStatValue(def, curVal);
 
-      const isPinned = autoUnlocked && sim.autonomicConfig.pinnedStats.includes(def.id);
+      const pinIdx = autoUnlocked ? sim.autonomicConfig.pinnedStats.indexOf(def.id) : -1;
+      const isPinned = pinIdx >= 0;
       refs.root.classList.toggle('pinned', isPinned);
       if (refs.pinBtn) {
         refs.pinBtn.classList.toggle('hidden', !autoUnlocked);
         refs.pinBtn.classList.toggle('pinned', isPinned);
         refs.pinBtn.setAttribute('aria-pressed', String(isPinned));
+        refs.pinBtn.textContent = isPinned ? `📌${pinIdx + 1}` : '📌';
+        refs.pinBtn.title = isPinned
+          ? `Pinned #${pinIdx + 1} for Autonomic Reflex`
+          : 'Pin for Autonomic Reflex';
       }
 
       if (info.isMaxed) {

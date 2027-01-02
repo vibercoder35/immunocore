@@ -1,5 +1,7 @@
 import type {
+  CorePhenotypeId,
   EquippedMutagenState,
+  MutagenId,
   PerkDefinition,
   PerkId,
   PerkModifiers,
@@ -402,4 +404,280 @@ export function rollPerkDraftChoices(
   }
 
   return chosen;
+}
+
+export interface AutoPickContext {
+  phenotype?: CorePhenotypeId;
+  equippedMutagens?: readonly EquippedMutagenState[];
+  unlockedTraits?: Partial<Record<TraitId, boolean>>;
+  responseLevels?: Partial<Record<ResponseId, number>>;
+  activePerks?: Partial<Record<PerkId, number>>;
+  /** Current Membrane Integrity ratio in [0, 1] (default 1). */
+  integrityRatio?: number;
+}
+
+export interface SmartAutoPickResult {
+  perkId: PerkId;
+  reason: string;
+}
+
+export function chooseSmartAutoPickPerk(
+  choices: readonly PerkId[],
+  ctx: AutoPickContext = {},
+): SmartAutoPickResult | null {
+  const activePerks = ctx.activePerks ?? {};
+  const eligible = choices.filter((id) => {
+    if (!VALID_PERK_IDS.has(id)) return false;
+    const def = PERK_MAP[id];
+    const stacks = activePerks[id] ?? 0;
+    return stacks < def.maxStacks;
+  });
+  if (eligible.length === 0) return null;
+
+  const equippedIds = new Set<MutagenId>();
+  if (Array.isArray(ctx.equippedMutagens)) {
+    for (const m of ctx.equippedMutagens) {
+      if (m && typeof m.level === 'number' && Number.isFinite(m.level) && m.level >= 1) {
+        equippedIds.add(m.id);
+      }
+    }
+  }
+  const hasMut = (id: MutagenId): boolean => equippedIds.has(id);
+  const hasTrait = (id: TraitId): boolean => Boolean(ctx.unlockedTraits?.[id]);
+  const hasResp = (id: ResponseId): boolean => (ctx.responseLevels?.[id] ?? 0) >= 1;
+
+  const phenotype: CorePhenotypeId = ctx.phenotype ?? 'macrophage';
+  const rawHp = ctx.integrityRatio;
+  const hpRatio =
+    typeof rawHp === 'number' && Number.isFinite(rawHp) ? Math.max(0, Math.min(1, rawHp)) : 1;
+  const isLowHp = hpRatio < 0.45;
+  const isHealthy = hpRatio >= 0.72;
+
+  const hasSafetyNet =
+    hasMut('symbioticShield') || hasMut('cellularMitosis') || hasMut('phagocyticOverfill');
+  const isFarmBuild = hasMut('metabolicOverclock') || hasMut('hyperProliferation');
+  const isCritBuild = phenotype === 'nkCell' || hasMut('lysisCascade');
+  const isSlowBuild =
+    hasMut('cryoViscosity') || hasResp('cytokineStorm') || phenotype === 'neutrophil';
+  const isTCellBuild = hasMut('tCellOverdrive') || hasTrait('orbitingTCells');
+
+  const scorePerk = (id: PerkId): { score: number; reason: string } => {
+    switch (id) {
+      // Synergy perks
+      case 'pyrogenicLysis': {
+        if (!hasResp('feverPulse')) return { score: 20, reason: 'Fallback synergy' };
+        let score = 75;
+        let reason = 'Fever Pulse synergy';
+        if (hasMut('lysisCascade')) {
+          score += 18;
+          reason = 'Fever + Lysis synergy';
+        }
+        return { score, reason };
+      }
+      case 'cryoShatter': {
+        if (!isSlowBuild) return { score: 20, reason: 'Fallback synergy' };
+        let score = 74;
+        let reason = 'Cytokine slow synergy';
+        if (hasMut('cryoViscosity')) {
+          score += 14;
+          reason = 'Cryo-Viscosity synergy';
+        }
+        if (phenotype === 'neutrophil') {
+          score += 10;
+          if (!hasMut('cryoViscosity')) reason = 'NET snare synergy';
+        }
+        if (isCritBuild) {
+          score += 8;
+          if (!hasMut('cryoViscosity') && phenotype !== 'neutrophil') reason = 'Crit + Slow synergy';
+        }
+        return { score, reason };
+      }
+      case 'chainVampirism': {
+        if (!hasTrait('bounce')) return { score: 20, reason: 'Fallback synergy' };
+        let score = 74;
+        let reason = 'Chain-Bind synergy';
+        if (isLowHp) {
+          score += 16;
+          reason = 'Low-HP Chain heal';
+        } else if (hasMut('phagocyticOverfill')) {
+          score += 12;
+          reason = 'Overfill Chain synergy';
+        }
+        return { score, reason };
+      }
+      case 'spikeFeedback': {
+        if (!hasTrait('antigenSpikes')) return { score: 20, reason: 'Fallback synergy' };
+        let score = 70;
+        let reason = 'Antigen Spikes synergy';
+        if (hasMut('symbioticShield')) {
+          score += 10;
+          reason = 'Shield + Spikes synergy';
+        }
+        return { score, reason };
+      }
+      case 'tCellFrenzy': {
+        if (!isTCellBuild) return { score: 20, reason: 'Fallback synergy' };
+        let score = 74;
+        let reason = 'Orbiting T-Cell synergy';
+        if (hasMut('tCellOverdrive')) {
+          score += 16;
+          reason = 'T-Cell Overdrive synergy';
+        }
+        return { score, reason };
+      }
+
+      // Pure perks
+      case 'hyperAntibodies': {
+        let score = 56;
+        let reason = 'Best DPS boost';
+        if (hasMut('cytotoxicSurge')) {
+          score += 14;
+          reason = 'Cytotoxic Surge synergy';
+        } else if (phenotype === 'nkCell') {
+          score += 10;
+          reason = 'NK Killer burst';
+        }
+        return { score, reason };
+      }
+      case 'rapidSecretion': {
+        let score = 54;
+        let reason = 'Steady fire-rate boost';
+        if (phenotype === 'neutrophil') {
+          score += 15;
+          reason = 'Neutrophil fire rate';
+        } else if (hasMut('catalyticPulse')) {
+          score += 12;
+          reason = 'Catalytic fire rate';
+        } else if (hasTrait('multishot') || hasTrait('bounce')) {
+          score += 8;
+          reason = 'Proc-rate boost';
+        }
+        return { score, reason };
+      }
+      case 'criticalResonance': {
+        let score = 52;
+        let reason = 'Strong crit scaling';
+        if (phenotype === 'nkCell') {
+          score += 22;
+          reason = 'NK Crit synergy';
+        } else if (hasMut('lysisCascade')) {
+          score += 18;
+          reason = 'Lysis Cascade crit';
+        } else if ((activePerks.cryoShatter ?? 0) > 0) {
+          score += 10;
+          reason = 'Cryo-Shatter crit';
+        }
+        return { score, reason };
+      }
+      case 'osmoticReserve': {
+        if (isLowHp) return { score: 86, reason: 'Low-integrity safety' };
+        let score = 44;
+        let reason = 'Membrane survivability';
+        if (hasMut('symbioticShield') || hasMut('phagocyticOverfill')) {
+          score += 18;
+          reason = 'Shield/Overfill HP synergy';
+        }
+        return { score, reason };
+      }
+      case 'genomicSiphon': {
+        let score = 50;
+        let reason = 'DNA economy boost';
+        if (hasMut('metabolicOverclock')) {
+          score += 22;
+          reason = 'Metabolic DNA synergy';
+        } else if (hasMut('hyperProliferation')) {
+          score += 16;
+          reason = 'Farm DNA synergy';
+        }
+        return { score, reason };
+      }
+      case 'atpCatalyst': {
+        let score = 48;
+        let reason = 'ATP scaling boost';
+        if (hasMut('hyperProliferation')) {
+          score += 16;
+          reason = 'Proliferation ATP farm';
+        }
+        return { score, reason };
+      }
+
+      // Trade-off perks
+      case 'cytokineOverload': {
+        if (isLowHp) return { score: 14, reason: 'Fallback damage trade-off' };
+        let score = 46;
+        let reason = 'High-DPS trade-off';
+        if (hasSafetyNet) {
+          score += 18;
+          reason = 'Shielded DPS spike';
+        } else if (hasMut('cytotoxicSurge') || phenotype === 'nkCell') {
+          score += 12;
+          reason = 'Glass-cannon DPS';
+        }
+        if (isHealthy) score += 6;
+        return { score, reason };
+      }
+      case 'biofilmHarvest': {
+        if (isLowHp) return { score: 16, reason: 'Fallback DNA trade-off' };
+        let score = 42;
+        let reason = 'High-DNA trade-off';
+        if (hasMut('cryoViscosity') || phenotype === 'neutrophil') {
+          score += 20;
+          reason = 'Snare offsets speed';
+        } else if (isFarmBuild) {
+          score += 16;
+          reason = 'Farm build DNA surge';
+        }
+        return { score, reason };
+      }
+      case 'glassLysosome': {
+        if (isLowHp) return { score: 15, reason: 'Fallback crit trade-off' };
+        let score = 40;
+        let reason = 'High-crit trade-off';
+        if (isCritBuild) {
+          score += 24;
+          reason = phenotype === 'nkCell' ? 'NK crit spike' : 'Lysis crit spike';
+        }
+        if (hasSafetyNet) score += 10;
+        return { score, reason };
+      }
+      case 'hyperMetabolism': {
+        if (isLowHp) return { score: 12, reason: 'Fallback ATP trade-off' };
+        let score = 38;
+        let reason = 'Swarm ATP surge';
+        if (hasMut('hyperProliferation')) {
+          score += 22;
+          reason = 'Proliferation farm synergy';
+        } else if (hasSafetyNet && isHealthy) {
+          score += 12;
+          reason = 'Shielded swarm farm';
+        }
+        return { score, reason };
+      }
+      case 'berserkMembrane': {
+        if (isLowHp) return { score: 18, reason: 'Fallback fire-rate trade-off' };
+        let score = 45;
+        let reason = 'Fire-rate trade-off';
+        if (phenotype === 'neutrophil') {
+          score += 18;
+          reason = 'Neutrophil burst rate';
+        } else if (hasMut('symbioticShield') || hasTrait('phagocytosis')) {
+          score += 14;
+          reason = 'Sustain offsets regen cut';
+        }
+        return { score, reason };
+      }
+    }
+  };
+
+  let bestId = eligible[0];
+  let bestEval = scorePerk(bestId);
+  for (let i = 1; i < eligible.length; i++) {
+    const id = eligible[i];
+    const nextEval = scorePerk(id);
+    if (nextEval.score > bestEval.score) {
+      bestId = id;
+      bestEval = nextEval;
+    }
+  }
+  return { perkId: bestId, reason: bestEval.reason };
 }

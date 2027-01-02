@@ -29,6 +29,8 @@ import {
 } from './data/research';
 import { getStrain } from './data/strains';
 import type {
+  AutonomicBuyAmount,
+  AutonomicStrategy,
   BiohazardPressureId,
   BuyMultiplier,
   CorePhenotypeId,
@@ -97,6 +99,8 @@ const TARGET_ORDER: readonly TargetingPriority[] = [
   'bossFirst',
 ];
 
+const AUTONOMIC_STRATEGIES: readonly AutonomicStrategy[] = ['cheapest', 'roundRobin', 'priority'];
+const AUTONOMIC_BUY_AMOUNTS: readonly AutonomicBuyAmount[] = [1, 10, 'MAX'];
 const AUTONOMIC_RESERVE_STEPS = [0, 100, 500, 2000, 10000] as const;
 const AUTO_RETRY_TOTAL_SEC = 5;
 const BOSS_SONAR_INTERVAL_MS = 2600;
@@ -384,11 +388,12 @@ const sim = new Simulation({
     toasts.show(`Wave ${offer.wave}: Evolution Draft Ready!`, 'dna', 2800);
     hud.update(sim, save.dna);
   },
-  onPerkSelected: (perkId, autoPicked) => {
+  onPerkSelected: (perkId, autoPicked, reason) => {
     sfx.playPerkSelect();
     if (autoPicked) {
       const name = PERK_MAP[perkId]?.name ?? perkId;
-      toasts.show(`Auto-Picked: ${name}`, 'dna', 2200);
+      const msg = reason ? `Auto-Picked: ${name} (${reason})` : `Auto-Picked: ${name}`;
+      toasts.show(msg, 'dna', 2800);
     }
     hud.update(sim, save.dna);
     deck.update(sim);
@@ -664,8 +669,28 @@ const deck = new AdaptationDeck({
   },
   onCycleAutonomicStrategy: () => {
     if (sim.stats.autonomicSlots <= 0) return;
-    const nextStrategy = save.autonomicConfig.strategy === 'cheapest' ? 'roundRobin' : 'cheapest';
+    const cur = save.autonomicConfig.strategy ?? 'cheapest';
+    const curIdx = AUTONOMIC_STRATEGIES.indexOf(cur);
+    const nextStrategy =
+      AUTONOMIC_STRATEGIES[(curIdx < 0 ? 0 : curIdx + 1) % AUTONOMIC_STRATEGIES.length];
     save.autonomicConfig = { ...save.autonomicConfig, strategy: nextStrategy };
+    sim.setAutonomicConfig(save.autonomicConfig);
+    saveNow();
+    haptics.tap();
+    deck.update(sim);
+  },
+  onCycleAutonomicBuyAmount: () => {
+    if (sim.stats.autonomicSlots <= 0) return;
+    const cur: AutonomicBuyAmount =
+      save.autonomicConfig.buyAmount === 10
+        ? 10
+        : save.autonomicConfig.buyAmount === 'MAX'
+          ? 'MAX'
+          : 1;
+    const curIdx = AUTONOMIC_BUY_AMOUNTS.indexOf(cur);
+    const nextBuyAmount =
+      AUTONOMIC_BUY_AMOUNTS[(curIdx < 0 ? 0 : curIdx + 1) % AUTONOMIC_BUY_AMOUNTS.length];
+    save.autonomicConfig = { ...save.autonomicConfig, buyAmount: nextBuyAmount };
     sim.setAutonomicConfig(save.autonomicConfig);
     saveNow();
     haptics.tap();
@@ -680,6 +705,20 @@ const deck = new AdaptationDeck({
       ...save.autonomicConfig,
       atpReserve: AUTONOMIC_RESERVE_STEPS[nextIdx],
     };
+    sim.setAutonomicConfig(save.autonomicConfig);
+    saveNow();
+    haptics.tap();
+    deck.update(sim);
+  },
+  onPromotePinnedStat: (id) => {
+    if (sim.stats.autonomicSlots <= 0) return;
+    const pinned = [...save.autonomicConfig.pinnedStats];
+    const idx = pinned.indexOf(id);
+    if (idx <= 0) return;
+    const prev = pinned[idx - 1];
+    pinned[idx - 1] = id;
+    pinned[idx] = prev;
+    save.autonomicConfig = { ...save.autonomicConfig, pinnedStats: pinned };
     sim.setAutonomicConfig(save.autonomicConfig);
     saveNow();
     haptics.tap();

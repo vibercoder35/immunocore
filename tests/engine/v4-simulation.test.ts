@@ -281,4 +281,96 @@ describe('v4 Simulation Systems', () => {
     expect(nkSim.getBossIncomingCountdown()).toBeGreaterThan(0);
     expect(nkSim.getDpsToWaveHpRatio()).toBeGreaterThan(0);
   });
+
+  it('supports Priority auto-buy order, x10/MAX bulk buys respecting atpReserve, and build-aware Auto-Pick reasons', () => {
+    // 1. Priority strategy buys #1 even when #2 is cheaper
+    const prioSim = new Simulation();
+    prioSim.startRun({
+      strainId: 1,
+      genomeLevels: {},
+      unlockedTraits: {},
+      researchLevels: { autonomicReflex: 2 },
+      autonomicConfig: {
+        enabled: true,
+        mode: 'pinned',
+        pinnedStats: ['critChance', 'cytotoxicity'],
+        strategy: 'priority',
+        atpReserve: 0,
+        buyAmount: 1,
+      },
+    });
+    const critCost = getSingleCost(STAT_MAP.critChance, 0, 'atp');
+    const dmgCost = getSingleCost(STAT_MAP.cytotoxicity, 0, 'atp');
+    expect(critCost).toBeGreaterThan(dmgCost);
+    prioSim.atp = critCost; // Exact cost for #1; Cheapest would buy #2 first
+    for (let i = 0; i < 15; i++) prioSim.step(0.05);
+    expect(prioSim.runLevels.critChance).toBe(1);
+    expect(prioSim.runLevels.cytotoxicity ?? 0).toBe(0);
+
+    // 2. Bulk buyAmount = 10 & MAX strictly respect atpReserve
+    const bulkSim = new Simulation();
+    bulkSim.startRun({
+      strainId: 1,
+      genomeLevels: {},
+      unlockedTraits: {},
+      researchLevels: { autonomicReflex: 2 },
+      autonomicConfig: {
+        enabled: true,
+        mode: 'pinned',
+        pinnedStats: ['cytotoxicity'],
+        strategy: 'priority',
+        atpReserve: 500,
+        buyAmount: 10,
+      },
+    });
+    bulkSim.atp = 50000;
+    for (let i = 0; i < 13; i++) bulkSim.step(0.05); // 0.65s -> 1 autonomic tick (up to 4 attempts of x10)
+    expect(bulkSim.runLevels.cytotoxicity).toBeGreaterThanOrEqual(10);
+    expect(bulkSim.atp).toBeGreaterThanOrEqual(500);
+
+    const maxSim = new Simulation();
+    maxSim.startRun({
+      strainId: 1,
+      genomeLevels: {},
+      unlockedTraits: {},
+      researchLevels: { autonomicReflex: 2 },
+      autonomicConfig: {
+        enabled: true,
+        mode: 'pinned',
+        pinnedStats: ['cytotoxicity'],
+        strategy: 'priority',
+        atpReserve: 1000,
+        buyAmount: 'MAX',
+      },
+    });
+    maxSim.atp = 5000;
+    for (let i = 0; i < 13; i++) maxSim.step(0.05);
+    expect(maxSim.runLevels.cytotoxicity).toBeGreaterThan(5);
+    expect(maxSim.atp).toBeGreaterThanOrEqual(1000);
+
+    // 3. Build-aware Auto-Pick chooses synergy perk matching build and emits a short reason
+    const picked: Array<{ perkId: string; auto: boolean; reason?: string }> = [];
+    const pickSim = new Simulation({
+      onPerkSelected: (perkId, auto, reason) => picked.push({ perkId, auto, reason }),
+    });
+    pickSim.startRun({
+      strainId: 1,
+      genomeLevels: {},
+      unlockedTraits: {},
+      researchLevels: { evolutionAutopick: 1 },
+      autoPickPerks: true,
+      phenotype: 'nkCell',
+      equippedMutagens: [{ id: 'lysisCascade', level: 2 }],
+    });
+    pickSim.pendingDrafts.push({
+      id: 1,
+      wave: 15,
+      choices: ['atpCatalyst', 'criticalResonance', 'osmoticReserve'],
+    });
+    for (let i = 0; i < 130; i++) pickSim.step(0.05); // >= 6s auto-pick delay
+    expect(picked).toHaveLength(1);
+    expect(picked[0].perkId).toBe('criticalResonance');
+    expect(picked[0].auto).toBe(true);
+    expect(picked[0].reason).toBeTruthy();
+  });
 });

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  chooseSmartAutoPickPerk,
   computePerkModifiers,
   DEFAULT_PERK_MODIFIERS,
   getEligiblePerks,
@@ -360,5 +361,62 @@ describe('isPerkEligible(), getEligiblePerks(), and rollPerkDraftChoices()', () 
       allMaxed[def.id] = def.maxStacks;
     }
     expect(rollPerkDraftChoices({ activePerks: allMaxed }, 3, () => 0.5)).toEqual([]);
+  });
+});
+
+describe('chooseSmartAutoPickPerk() — build-aware scoring and reasons', () => {
+  it('favors synergy perks matching equipped Mutagens and Phenotype with descriptive reasons', () => {
+    const cryoPick = chooseSmartAutoPickPerk(['hyperAntibodies', 'cryoShatter', 'atpCatalyst'], {
+      phenotype: 'neutrophil',
+      equippedMutagens: [{ id: 'cryoViscosity', level: 2 }],
+    });
+    expect(cryoPick?.perkId).toBe('cryoShatter');
+    expect(cryoPick?.reason).toContain('Cryo-Viscosity');
+
+    const nkPick = chooseSmartAutoPickPerk(['atpCatalyst', 'criticalResonance', 'osmoticReserve'], {
+      phenotype: 'nkCell',
+    });
+    expect(nkPick?.perkId).toBe('criticalResonance');
+    expect(nkPick?.reason).toContain('NK');
+
+    const farmPick = chooseSmartAutoPickPerk(['atpCatalyst', 'genomicSiphon', 'osmoticReserve'], {
+      equippedMutagens: [{ id: 'metabolicOverclock', level: 3 }],
+    });
+    expect(farmPick?.perkId).toBe('genomicSiphon');
+    expect(farmPick?.reason).toContain('DNA');
+
+    const tCellPick = chooseSmartAutoPickPerk(['rapidSecretion', 'tCellFrenzy', 'atpCatalyst'], {
+      equippedMutagens: [{ id: 'tCellOverdrive', level: 2 }],
+    });
+    expect(tCellPick?.perkId).toBe('tCellFrenzy');
+    expect(tCellPick?.reason).toContain('T-Cell');
+  });
+
+  it('prioritizes survivability and avoids risky trade-offs when Membrane Integrity is low', () => {
+    const lowHpSafe = chooseSmartAutoPickPerk(
+      ['cytokineOverload', 'osmoticReserve', 'hyperAntibodies'],
+      {
+        phenotype: 'nkCell',
+        integrityRatio: 0.3,
+      },
+    );
+    expect(lowHpSafe?.perkId).toBe('osmoticReserve');
+    expect(lowHpSafe?.reason).toBe('Low-integrity safety');
+
+    const lowHpAvoidTradeoff = chooseSmartAutoPickPerk(
+      ['cytokineOverload', 'glassLysosome', 'hyperAntibodies'],
+      {
+        phenotype: 'nkCell',
+        integrityRatio: 0.25,
+      },
+    );
+    expect(lowHpAvoidTradeoff?.perkId).toBe('hyperAntibodies');
+  });
+
+  it('returns null when no offered choices are eligible', () => {
+    expect(chooseSmartAutoPickPerk([], {})).toBeNull();
+    expect(
+      chooseSmartAutoPickPerk(['cytokineOverload'], { activePerks: { cytokineOverload: 1 } }),
+    ).toBeNull();
   });
 });

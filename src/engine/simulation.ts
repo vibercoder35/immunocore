@@ -8,6 +8,7 @@ import {
   WAVE_MILESTONES,
 } from '../data/mutagens';
 import {
+  chooseSmartAutoPickPerk,
   MAX_PENDING_DRAFTS,
   PERK_DRAFT_CHOICE_COUNT,
   PERK_MAP,
@@ -38,7 +39,9 @@ import {
   WAVE_TOTAL_DURATION,
 } from '../data/strains';
 import type {
+  AutonomicBuyAmount,
   AutonomicConfig,
+  AutonomicStrategy,
   BiohazardPressureId,
   BossPhaseKind,
   BreachCorridorState,
@@ -286,7 +289,14 @@ function sanitizeTargetQueue(raw?: TargetPriorityRule[] | null): TargetPriorityR
 
 function sanitizeAutonomicConfig(raw?: AutonomicConfig | null): AutonomicConfig {
   if (!raw || typeof raw !== 'object') {
-    return { enabled: false, mode: 'pinned', pinnedStats: [], strategy: 'cheapest', atpReserve: 0 };
+    return {
+      enabled: false,
+      mode: 'pinned',
+      pinnedStats: [],
+      strategy: 'cheapest',
+      atpReserve: 0,
+      buyAmount: 1,
+    };
   }
   const mode: AutonomicConfig['mode'] =
     raw.mode === 'pinned' || VALID_CATEGORIES.has(raw.mode) ? raw.mode : 'pinned';
@@ -303,18 +313,25 @@ function sanitizeAutonomicConfig(raw?: AutonomicConfig | null): AutonomicConfig 
       }
     }
   }
-  const strategy: AutonomicConfig['strategy'] =
-    raw.strategy === 'roundRobin' ? 'roundRobin' : 'cheapest';
+  const strategy: AutonomicStrategy =
+    raw.strategy === 'roundRobin'
+      ? 'roundRobin'
+      : raw.strategy === 'priority'
+        ? 'priority'
+        : 'cheapest';
   const rawReserve = Number(raw.atpReserve ?? 0);
   const atpReserve = Number.isFinite(rawReserve)
     ? Math.max(0, Math.min(1e9, Math.floor(rawReserve)))
     : 0;
+  const buyAmount: AutonomicBuyAmount =
+    raw.buyAmount === 10 ? 10 : raw.buyAmount === 'MAX' ? 'MAX' : 1;
   return {
     enabled: Boolean(raw.enabled),
     mode,
     pinnedStats,
     strategy,
     atpReserve,
+    buyAmount,
   };
 }
 
@@ -1118,7 +1135,12 @@ export class Simulation {
     return this.applyPerkSelection(idx, perkId, false);
   }
 
-  private applyPerkSelection(draftIndex: number, perkId: PerkId, autoPicked: boolean): boolean {
+  private applyPerkSelection(
+    draftIndex: number,
+    perkId: PerkId,
+    autoPicked: boolean,
+    reason?: string,
+  ): boolean {
     const offer = this.pendingDrafts[draftIndex];
     if (!offer || !offer.choices.includes(perkId)) return false;
     const def = PERK_MAP[perkId];
@@ -1148,7 +1170,7 @@ export class Simulation {
       this.autoPickTimer = 0;
     }
 
-    this.callbacks.onPerkSelected?.(perkId, autoPicked);
+    this.callbacks.onPerkSelected?.(perkId, autoPicked, reason);
     this.callbacks.onStateChanged?.();
     return true;
   }
@@ -1264,18 +1286,57 @@ export class Simulation {
 
     const offer = this.pendingDrafts[0];
     if (!offer) return;
-    const eligible = offer.choices.filter(
-      (id) => VALID_PERK_IDS.has(id) && (this.activePerks[id] ?? 0) < PERK_MAP[id].maxStacks,
-    );
-    if (eligible.length === 0) {
+    const chosen = chooseSmartAutoPickPerk(offer.choices, {
+      phenotype: this.phenotype,
+      equippedMutagens: this.equippedMutagens,
+      unlockedTraits: this.unlockedTraits,
+      responseLevels: this.responseLevels,
+      activePerks: this.activePerks,
+      integrityRatio: this.integrity / Math.max(1, this.stats.maxIntegrity),
+    });
+    if (!chosen) {
       this.pendingDrafts.shift();
       return;
     }
-    const chosen =
-      eligible.find((id) => PERK_MAP[id].category === 'synergy') ??
-      eligible.find((id) => PERK_MAP[id].category === 'pure') ??
-      eligible[0];
-    this.applyPerkSelection(0, chosen, true);
+    this.applyPerkSelection(0, chosen.perkId, true, chosen.reason);
+  }
+
+  private computeAutonomicPurchase(
+    id: StatId,
+    spendableAtp: number,
+    buyAmount: AutonomicBuyAmount,
+  ): { count: number; totalCost: number; firstCost: number } {
+    const def = STAT_MAP[id];
+    if (!def || !isStatUnlocked(def, this.unlockedTraits)) {
+      return { count: 0, totalCost: 0, firstCost: Infinity };
+    }
+    const runLvl = this.runLevels[id] ?? 0;
+    const totalLvl = getTotalLevel(id, this.genomeLevels, this.runLevels);
+    const remaining = Math.max(0, def.maxLevel - totalLvl);
+    if (remaining <= 0 || spendableAtp <= 0) {
+      return { count: 0, totalCost: 0, firstCost: Infinity };
+    }
+
+    const firstCost = getSingleCost(def, runLvl, 'atp');
+    if (!Number.isFinite(firstCost) || firstCost <= 0 || firstCost > spendableAtp) {
+      return { count: 0, totalCost: 0, firstCost: Infinity };
+    }
+
+    const maxCount =
+      buyAmount === 'MAX' ? Math.min(remaining, 100) : Math.min(remaining, buyAmount);
+    let count = 0;
+    let totalCost = 0;
+    while (count < maxCount) {
+      const stepCost = getSingleCost(def, runLvl + count, 'atp');
+      if (!Number.isFinite(stepCost) || stepCost <= 0) break;
+      if (totalCost + stepCost <= spendableAtp) {
+        totalCost += stepCost;
+        count++;
+      } else {
+        break;
+      }
+    }
+    return { count, totalCost, firstCost };
   }
 
   private updateAutonomicReflex(dt: number): void {
@@ -1288,9 +1349,23 @@ export class Simulation {
     this.autonomicTimer = 0;
 
     const minKeep = Math.max(0, this.autonomicConfig.atpReserve ?? 0);
-    const strategy = this.autonomicConfig.strategy === 'roundRobin' ? 'roundRobin' : 'cheapest';
+    const strategy: AutonomicStrategy =
+      this.autonomicConfig.strategy === 'roundRobin'
+        ? 'roundRobin'
+        : this.autonomicConfig.strategy === 'priority'
+          ? 'priority'
+          : 'cheapest';
+    const buyAmount: AutonomicBuyAmount =
+      this.autonomicConfig.buyAmount === 10
+        ? 10
+        : this.autonomicConfig.buyAmount === 'MAX'
+          ? 'MAX'
+          : 1;
 
     for (let attempt = 0; attempt < MAX_AUTOBUYS_PER_TICK; attempt++) {
+      const spendableAtp = Math.max(0, this.atp - minKeep);
+      if (spendableAtp <= 0) break;
+
       let candidates: readonly StatId[];
       if (this.stats.autonomicCategoryUnlocked && this.autonomicConfig.mode !== 'pinned') {
         candidates = STATS_BY_CATEGORY[this.autonomicConfig.mode].map((d) => d.id);
@@ -1300,49 +1375,52 @@ export class Simulation {
       if (candidates.length === 0) break;
 
       let chosenId: StatId | null = null;
-      if (strategy === 'roundRobin') {
+      let chosenPurchase = { count: 0, totalCost: 0, firstCost: Infinity };
+
+      if (strategy === 'priority') {
+        for (let i = 0; i < candidates.length; i++) {
+          const id = candidates[i];
+          const purchase = this.computeAutonomicPurchase(id, spendableAtp, buyAmount);
+          if (purchase.count > 0) {
+            chosenId = id;
+            chosenPurchase = purchase;
+            break;
+          }
+        }
+      } else if (strategy === 'roundRobin') {
         const len = candidates.length;
         for (let offset = 0; offset < len; offset++) {
           const idx = (this.roundRobinIndex + offset) % len;
           const id = candidates[idx];
-          const def = STAT_MAP[id];
-          if (!def || !isStatUnlocked(def, this.unlockedTraits)) continue;
-          const totalLvl = getTotalLevel(id, this.genomeLevels, this.runLevels);
-          if (totalLvl >= def.maxLevel) continue;
-          const cost = getSingleCost(def, this.runLevels[id] ?? 0, 'atp');
-          if (!Number.isFinite(cost) || cost <= 0 || this.atp < cost || this.atp - cost < minKeep) {
-            continue;
+          const purchase = this.computeAutonomicPurchase(id, spendableAtp, buyAmount);
+          if (purchase.count > 0) {
+            chosenId = id;
+            chosenPurchase = purchase;
+            this.roundRobinIndex = (idx + 1) % len;
+            break;
           }
-          chosenId = id;
-          this.roundRobinIndex = (idx + 1) % len;
-          break;
         }
       } else {
         let bestCost = Infinity;
         for (let i = 0; i < candidates.length; i++) {
           const id = candidates[i];
-          const def = STAT_MAP[id];
-          if (!def || !isStatUnlocked(def, this.unlockedTraits)) continue;
-          const totalLvl = getTotalLevel(id, this.genomeLevels, this.runLevels);
-          if (totalLvl >= def.maxLevel) continue;
-          const cost = getSingleCost(def, this.runLevels[id] ?? 0, 'atp');
-          if (!Number.isFinite(cost) || cost <= 0 || this.atp < cost || this.atp - cost < minKeep) {
-            continue;
-          }
-          if (cost < bestCost) {
-            bestCost = cost;
+          const purchase = this.computeAutonomicPurchase(id, spendableAtp, buyAmount);
+          if (purchase.count > 0 && purchase.firstCost < bestCost) {
+            bestCost = purchase.firstCost;
             chosenId = id;
+            chosenPurchase = purchase;
           }
         }
       }
 
-      if (chosenId === null) break;
-      const bought = this.purchaseRunUpgrade(chosenId, 1);
-      if (bought > 0) {
-        this.callbacks.onAutoBuy?.(chosenId);
-      } else {
-        break;
-      }
+      if (chosenId === null || chosenPurchase.count <= 0) break;
+      const runLvl = this.runLevels[chosenId] ?? 0;
+      this.atp = Math.max(minKeep, this.atp - chosenPurchase.totalCost);
+      this.atpSpent = addFiniteClamped(this.atpSpent, chosenPurchase.totalCost);
+      this.runLevels[chosenId] = runLvl + chosenPurchase.count;
+      this.recomputeStats();
+      this.callbacks.onStateChanged?.();
+      this.callbacks.onAutoBuy?.(chosenId);
     }
   }
 

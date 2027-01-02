@@ -738,6 +738,8 @@ input:focus-visible {
   font-weight: 700;
   color: var(--text-primary);
   line-height: 1.2;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .card-sub {
@@ -2714,8 +2716,9 @@ input:focus-visible {
 
 .card-top-right {
   display: inline-flex;
-  align-items: center;
-  gap: 4px;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
   flex-shrink: 0;
 }
 
@@ -2728,22 +2731,29 @@ input:focus-visible {
 }
 
 .card-pin-btn {
-  width: 24px;
-  height: 24px;
-  border-radius: 6px;
+  min-width: 22px;
+  width: auto;
+  height: 20px;
+  padding: 0 4px;
+  border-radius: 5px;
   background: rgba(7, 17, 26, 0.75);
   border: 1px solid var(--border-subtle);
-  font-size: 10px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  color: var(--text-primary);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   opacity: 0.6;
+  white-space: nowrap;
 }
 
 .card-pin-btn.pinned {
   opacity: 1;
   background: var(--atp-dim);
   border-color: rgba(245, 194, 73, 0.72);
+  color: var(--atp-gold);
 }
 
 /* #2 Run Autopsy & Telemetry Section */
@@ -3930,6 +3940,55 @@ input:focus-visible {
 
 .auto-drawer.collapsed {
   display: none;
+}
+
+.auto-priority-row {
+  flex: 1 0 100%;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding-top: 3px;
+  border-top: 1px dashed rgba(152, 182, 199, 0.12);
+}
+
+.auto-priority-label {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-right: 2px;
+}
+
+.auto-priority-chip {
+  min-height: 26px;
+  padding: 0 7px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: rgba(14, 34, 51, 0.8);
+  border: 1px solid rgba(245, 194, 73, 0.32);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.auto-priority-chip.first {
+  background: var(--atp-dim);
+  border-color: rgba(245, 194, 73, 0.65);
+  color: var(--atp-gold);
+  cursor: default;
+}
+
+.auto-prio-rank {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 800;
+  color: var(--atp-gold);
 }
 
 /* Run Summary Hero Strip & Segmented Tabs */

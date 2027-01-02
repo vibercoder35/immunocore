@@ -49,6 +49,7 @@ describe('Save Schema v4 migration & validation', () => {
     expect(d.settings.showDpsRatio).toBe(true);
     expect(d.autonomicConfig.strategy).toBe('cheapest');
     expect(d.autonomicConfig.atpReserve).toBe(0);
+    expect(d.autonomicConfig.buyAmount).toBe(1);
   });
 
   it('caps runHistory to MAX_RUN_HISTORY, gates overclock to Lv5 maxed mutagens, and enforces phenotype unlocks', () => {
@@ -75,7 +76,14 @@ describe('Save Schema v4 migration & validation', () => {
       selectedPhenotype: 'nkCell', // NOT unlocked -> fallback to macrophage
       pressureModifiers: ['hypoxicMedium', 'fakePressure', 'hypoxicMedium'],
       runHistory: history,
-      autonomicConfig: { enabled: true, mode: 'pinned', pinnedStats: ['cytotoxicity'], strategy: 'roundRobin', atpReserve: 500 },
+      autonomicConfig: {
+        enabled: true,
+        mode: 'pinned',
+        pinnedStats: ['cytotoxicity'],
+        strategy: 'priority',
+        atpReserve: 500,
+        buyAmount: 'MAX',
+      },
       settings: {
         targetPriorityQueue: ['boss', 'invalid', 'phage', 'boss', 'amoeba', 'closest'],
         ambientEnabled: true,
@@ -93,8 +101,9 @@ describe('Save Schema v4 migration & validation', () => {
     expect(d.pressureModifiers).toEqual(['hypoxicMedium']);
     expect(d.runHistory).toHaveLength(MAX_RUN_HISTORY);
     expect(d.runHistory[0].equippedMutagens[0].overclock).toBe(MUTAGEN_MAX_OVERCLOCK);
-    expect(d.autonomicConfig.strategy).toBe('roundRobin');
+    expect(d.autonomicConfig.strategy).toBe('priority');
     expect(d.autonomicConfig.atpReserve).toBe(500);
+    expect(d.autonomicConfig.buyAmount).toBe('MAX');
     expect(d.settings.targetPriorityQueue).toEqual(['boss', 'phage', 'amoeba']);
     expect(d.settings.ambientVolume).toBe(1);
     expect(d.settings.colorblindMode).toBe(true);
@@ -104,5 +113,6 @@ describe('Save Schema v4 migration & validation', () => {
     const fresh = createDefaultSave();
     expect(fresh.onboardingStep).toBe(0);
     expect(fresh.schemaVersion).toBe(4);
+    expect(fresh.autonomicConfig.buyAmount).toBe(1);
   });
 });

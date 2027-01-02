@@ -23,6 +23,7 @@ import {
   VALID_PRESSURE_IDS,
 } from '../data/strains';
 import type {
+  AutonomicBuyAmount,
   AutonomicConfig,
   AutonomicStrategy,
   BiohazardPressureId,
@@ -82,7 +83,11 @@ const VALID_AUTONOMIC_MODES: readonly AutonomicConfig['mode'][] = [
   'metabolism',
 ];
 
-const VALID_AUTONOMIC_STRATEGIES: readonly AutonomicStrategy[] = ['cheapest', 'roundRobin'];
+const VALID_AUTONOMIC_STRATEGIES: readonly AutonomicStrategy[] = [
+  'cheapest',
+  'roundRobin',
+  'priority',
+];
 
 const RESPONSE_IDS: readonly ResponseId[] = ['feverPulse', 'cytokineStorm', 'adrenalineSurge'];
 
@@ -139,6 +144,7 @@ function createDefaultAutonomicConfig(): AutonomicConfig {
     pinnedStats: [],
     strategy: 'cheapest',
     atpReserve: 0,
+    buyAmount: 1,
   };
 }
 
@@ -371,6 +377,7 @@ function sanitizeAutonomicConfig(raw: unknown): AutonomicConfig {
   const rawPinned = ownProp(raw, 'pinnedStats');
   const rawStrategy = ownProp(raw, 'strategy');
   const rawReserve = ownProp(raw, 'atpReserve');
+  const rawBuyAmount = ownProp(raw, 'buyAmount');
 
   const mode =
     typeof rawMode === 'string' && VALID_AUTONOMIC_MODES.includes(rawMode as AutonomicConfig['mode'])
@@ -381,6 +388,8 @@ function sanitizeAutonomicConfig(raw: unknown): AutonomicConfig {
     VALID_AUTONOMIC_STRATEGIES.includes(rawStrategy as AutonomicStrategy)
       ? (rawStrategy as AutonomicStrategy)
       : 'cheapest';
+  const buyAmount: AutonomicBuyAmount =
+    rawBuyAmount === 10 ? 10 : rawBuyAmount === 'MAX' ? 'MAX' : 1;
 
   const pinnedStats: StatId[] = [];
   if (Array.isArray(rawPinned)) {
@@ -399,6 +408,7 @@ function sanitizeAutonomicConfig(raw: unknown): AutonomicConfig {
     pinnedStats,
     strategy,
     atpReserve: asNonNegFinite(rawReserve, 0),
+    buyAmount,
   };
 }
 

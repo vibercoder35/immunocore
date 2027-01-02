@@ -507,4 +507,49 @@ describe('v4 UI Components', () => {
     const css = readFileSync(resolve(process.cwd(), 'src/styles/main.css'), 'utf8');
     expect(css).toContain('--text-muted: #7b9bb0;');
   });
+
+  it('AdaptationDeck renders Priority strategy, Buy x1/x10/MAX button, ranked pin badges, and priority reorder chips', () => {
+    const sim = new Simulation();
+    sim.startRun({
+      strainId: 1,
+      genomeLevels: {},
+      unlockedTraits: {},
+      researchLevels: { autonomicReflex: 3 },
+      autonomicConfig: {
+        enabled: true,
+        mode: 'pinned',
+        pinnedStats: ['cytotoxicity', 'secretionRate'],
+        strategy: 'priority',
+        atpReserve: 500,
+        buyAmount: 10,
+      },
+    });
+    const onCycleBuyAmount = vi.fn();
+    const promoted: string[] = [];
+    const deck = new AdaptationDeck({
+      onPurchase: () => {},
+      onCycleAutonomicBuyAmount: onCycleBuyAmount,
+      onPromotePinnedStat: (id) => promoted.push(id),
+    });
+    deck.update(sim);
+
+    expect(deck.el.querySelector('#autonomic-strategy-btn')?.textContent).toBe('Priority');
+    const buyBtn = deck.el.querySelector<HTMLButtonElement>('#autonomic-buy-amount-btn')!;
+    expect(buyBtn.textContent).toBe('Buy x10');
+    expect(buyBtn.classList.contains('active')).toBe(true);
+    buyBtn.click();
+    expect(onCycleBuyAmount).toHaveBeenCalledTimes(1);
+
+    expect(deck.el.querySelector('#autonomic-expand-btn')?.textContent).toContain('Prio · x10');
+    expect(deck.el.querySelector('#upg-card-cytotoxicity .card-pin-btn')?.textContent).toBe('📌1');
+    expect(deck.el.querySelector('#upg-card-secretionRate .card-pin-btn')?.textContent).toBe('📌2');
+
+    const prioRow = deck.el.querySelector('#autonomic-priority-row')!;
+    expect(prioRow.classList.contains('hidden')).toBe(false);
+    const chips = prioRow.querySelectorAll<HTMLButtonElement>('.auto-priority-chip');
+    expect(chips).toHaveLength(2);
+    expect(chips[0].disabled).toBe(true);
+    chips[1].click();
+    expect(promoted).toEqual(['secretionRate']);
+  });
 });

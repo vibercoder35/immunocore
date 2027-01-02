@@ -133,6 +133,7 @@ describe('Schema v3 migration, strict validation, sanitization & security harden
       pinnedStats: [],
       strategy: 'cheapest',
       atpReserve: 0,
+      buyAmount: 1,
     });
 
     // Codex seeded for v2 with 0 kills (no kill inflation)
@@ -180,6 +181,7 @@ describe('Schema v3 migration, strict validation, sanitization & security harden
       mode: 'antibodies',
       strategy: 'cheapest',
       atpReserve: 0,
+      buyAmount: 1,
       pinnedStats: ['cytotoxicity', 'secretionRate'],
     };
     data.mutagenPresets[0] = { name: 'DNA Farm', mutagens: ['cytotoxicSurge', 'cryoViscosity'] };
@@ -326,6 +328,7 @@ describe('Schema v3 migration, strict validation, sanitization & security harden
       pinnedStats: ['cytotoxicity', 'secretionRate', 'maxIntegrity'],
       strategy: 'cheapest',
       atpReserve: 0,
+      buyAmount: 1,
     });
 
     const bad = validateAndMigrateSave({
@@ -343,6 +346,7 @@ describe('Schema v3 migration, strict validation, sanitization & security harden
       pinnedStats: [],
       strategy: 'cheapest',
       atpReserve: 0,
+      buyAmount: 1,
     });
   });
 

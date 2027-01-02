@@ -78,7 +78,9 @@ export type TargetPriorityRule =
   | 'highestHp'
   | 'closest';
 
-export type AutonomicStrategy = 'cheapest' | 'roundRobin';
+export type AutonomicStrategy = 'cheapest' | 'roundRobin' | 'priority';
+
+export type AutonomicBuyAmount = 1 | 10 | 'MAX';
 
 export type CorePhenotypeId = 'macrophage' | 'neutrophil' | 'nkCell';
 
@@ -299,6 +301,7 @@ export interface AutonomicConfig {
   pinnedStats: StatId[];
   strategy?: AutonomicStrategy;
   atpReserve?: number;
+  buyAmount?: AutonomicBuyAmount;
 }
 
 export interface NutrientBloomEntity {
@@ -743,7 +746,7 @@ export interface SimEventCallbacks {
   onChainBounce?: (hopIndex: number) => void;
   onLysisCascade?: (targetsHit: number, killsInBurst: number) => void;
   onPerkDraftQueued?: (offer: PerkDraftOffer) => void;
-  onPerkSelected?: (perkId: PerkId, autoPicked: boolean) => void;
+  onPerkSelected?: (perkId: PerkId, autoPicked: boolean, reason?: string) => void;
   onAutoBuy?: (statId: StatId) => void;
   onBloomCollected?: (bloom: NutrientBloomEntity, rewardLabel: string) => void;
   onBreachCorridor?: (wave: number) => void;
